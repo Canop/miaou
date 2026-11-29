@@ -6,8 +6,7 @@ const	auths = require('./auths.js'),
 	maxAgeForNotableMessages = 1*24*60*60, // in seconds
 	NB_RECENT_AUTHORS = 50,
 	memobjects = new Map,
-	ws = require('./ws.js'),
-	clean = require('./ws.js').clean;
+	ws = require('./ws.js');
 
 var	langs,
 	db,
@@ -42,8 +41,7 @@ class MemRoom{
 	async updateNotables(con){
 		let now = Date.now()/1000|0;
 		let notables = await con.getNotableMessages(this.id, now-maxAgeForNotableMessages);
-		for (var i=0; i<notables.lenght; i++) clean(notables[i]);
-		this.notables = notables;
+		this.notables = notables.map(m => ws.clean(m));
 	}
 	async loadRecentAuthors(con){
 		let recentUsers = await con.listRecentUsers(this.id, NB_RECENT_AUTHORS);
