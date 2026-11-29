@@ -1,5 +1,4 @@
 const	request = require('request'),
-	Promise = require("bluebird"),
 	$$ = require('cheerio'),
 	bench = require('./bench.js'),
 	cache = require('bounded-cache')(1000),

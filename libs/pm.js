@@ -8,48 +8,40 @@ exports.configure = function(miaou){
 	return this;
 }
 
-// must be called with context being a db connection, returns a promise
-var openPmRoom = exports.openPmRoom = function(shoe, otherUserId, otherUserName){
+let openPmRoom = exports.openPmRoom = async function(con, shoe, otherUserId, otherUserName){
 	if (!shoe.room) return;
-	var lounge, otherUser;
-	return (otherUserId ? this.getUserById(otherUserId) : this.getUserByName(otherUserName))
-	.then(function(user){
-		if (!user) throw err.client("User "+(otherUserId||otherUserName)+" not found");
-		otherUser = user;
-		return this.getLounge(shoe.completeUser, otherUser)
-	})
-	.then(function(r){
-		lounge = r;
-		return this.storeMessage({
-			content:otherUser.name+' has been invited to join this private room.',
+	try {
+		let otherUser = await (otherUserId ? con.getUserById(otherUserId) : con.getUserByName(otherUserName));
+		if (!otherUser) throw err.client(`User ${otherUserId||otherUserName} not found`);
+		let lounge = await con.getLounge(shoe.completeUser, otherUser);
+		let m = await con.storeMessage({
+			content:`${otherUser.name} has been invited to join this private room.`,
 			author:shoe.publicUser.id, authorname:shoe.publicUser.name,
 			room:lounge.id,
 			created:Date.now()/1000|0
 		});
-	})
-	.then(function(m){
-		var socket = shoe.userSocket(otherUser.id) || ws.anyUserSocket(otherUser.id);
+		let socket = shoe.userSocket(otherUser.id) || ws.anyUserSocket(otherUser.id);
 		if (socket) {
 			socket.emit('invitation', {room:lounge.id, byname:shoe.publicUser.name, message:m.id});
 		} else {
-			return this.storePing(lounge.id, otherUser.id, m.id);
+			await con.storePing(lounge.id, otherUser.id, m.id);
 		}
-	})
-	.then(function(){
 		shoe.socket.emit('pm_room', lounge.id)
-	})
-	.catch(e => !e.isclient, e => console.log('ERR in PM :', e));
+	} catch (e) {
+		if (e.isclient) throw e;
+		console.log('ERR in PM :', e);
+	}
 }
 
 exports.registerCommands = function(registerCommand){
 	registerCommand({
 		name: "pm",
 		fun: async function(ct){
-			var m = ct.args.match(/@([\w-]{3,})/);
+			let m = ct.args.match(/@([\w-]{3,})/);
 			if (!m) throw "missing username in !!pm command";
 			ct.silent = true;
 			ct.nostore = true;
-			await openPmRoom.call(this, ct.shoe, 0, m[1]);
+			await openPmRoom(this, ct.shoe, 0, m[1]);
 			ct.end();
 		},
 		help: "open a dialog room to discuss with a specific user. Usage : `!!pm @someuser`",

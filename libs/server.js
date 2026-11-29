@@ -20,13 +20,11 @@ passport.serializeUser(function(user, done){
 });
 
 passport.deserializeUser(function(id, done){
-	db.on(id)
-	.then(db.getUserById)
+	db.do(con => con.getUserById(id))
 	.then(function(user){
 		done(null, user)
 	})
-	.catch(done)
-	.finally(db.off);
+	.catch(done);
 });
 
 function configureOauth2Strategies(){
@@ -55,15 +53,14 @@ function configureOauth2Strategies(){
 		}
 		params.callbackURL = url("/auth/"+key+"/callback");
 		passport.use(new (impl.strategyConstructor)(params, function(accessToken, refreshToken, profile, done){
-			db.on(profile)
-			.then(db.getCompleteUserFromOAuthProfile)
+			db.do(con => con.getCompleteUserFromOAuthProfile(profile))
 			.then(function(user){
 				done(null, user)
 			})
 			.catch(function(err){
 				console.log('ERR in passport:', err);
 				done(err);
-			}).finally(db.off);
+			});
 		}));
 		oauth2Strategies[key] = { url:url('/auth/'+key), scope:impl.scope||{} };
 	}

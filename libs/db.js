@@ -1,48 +1,37 @@
 // postgresql persistence
 // Usage :
 //
-//  db.on(req.user)                             // returns a promise bound to the connection taken from the pool
-//  .then(db.updateUser)                        // querying functions are available on the db object
-//                                              // and use the connection (context of the call)
-//  .then(function(user){                       // when you can't use the simple form
-//      if (!user.bot) return this.ping(uid)    // `this` is the connection
-//  }).finally(db.off);                         // releases the connection which is returned to the pool
+//  await db.do(async function(con){            // con is a connection taken from the pool,
+//       await con.doSomeThing();               //  on which the querying functions are available.
+//       await con.doSomeOtherOne();            // It's returned to the pool at the end
+//  }, onError(err){                            // optional
+//       handleErr();
+//  });
 //
 //  It's also possible to do transactions :
 //
-//  db.on(someArg)
-//  .then(db.begin)
-//  .then(db.doThing)
-//  .then(db.doOtherThing)
-//  .then(db.commit)
-//  .catch(function(err){
-//	    alert(err);
-//      this.rollback();
-//   }).finally(db.off);
-//
-//  The prefered way to use this is now with async/await:
-//
 //  await db.do(async function(con){
-//       await con.doSomeThing();
-//       await con.doSomeOtherOne();
-//  }, onError(err){
-//       handleErr();
+//       await con.begin();
+//       try {
+//           await con.doThing();
+//           await con.doOtherThing();
+//           await con.commit();
+//       } catch (err) {
+//           await con.rollback();
+//       }
 //  });
 
-const	Promise = require("bluebird"),
-	fs = Promise.promisifyAll(require("fs")),
+const	fs = require("fs"),
 	bench = require("./bench.js"),
 	path = require("path");
 
-var	pg = require('pg'),
+let	pg = require('pg'),
 	config,
 	pool;
 
-Promise.longStackTraces(); // this will be removed in production in the future
-
 // The connection object which is used for all postgress accesses from other files
 function Con(){}
-var proto = Con.prototype;
+let proto = Con.prototype;
 
 var NoRowError = exports.NoRowError = function(){
 	this.message = "No Row";
@@ -57,36 +46,27 @@ NoRowError.prototype = Object.create(Error.prototype);
 // Sources of data depend on the oauth provider:
 // - oauthid: id for google, github and reddit, user_id for stackexchange
 // - displayName: displayName for google and github, display_name for stackexchange, name for reddit
-proto.getCompleteUserFromOAuthProfile = function(profile){
-	var	oauthid = profile.id || profile.user_id,
+proto.getCompleteUserFromOAuthProfile = async function(profile){
+	let	oauthid = profile.id || profile.user_id,
 		displayName = profile.displayName || profile.display_name || profile.name,
 		provider = profile.provider;
 	if (!oauthid) throw new Error('no id found in OAuth profile');
-	var	resolver = Promise.defer(),
-		email = null,
-		returnedCols = 'id, name, lang, oauthprovider, oauthdisplayname, email, tzoffset',
-		sql = 'select '+returnedCols+' from player where oauthprovider=$1 and oauthid=$2';
+	let	email = null,
+		returnedCols = 'id, name, lang, oauthprovider, oauthdisplayname, email, tzoffset';
 	if (profile.emails && profile.emails.length) email = profile.emails[0].value; // google, github
-	this.client.query(sql, [provider, oauthid], (err, result)=>{
-		if (err) {
-			resolver.reject(err);
-		} else if (result.rows.length) {
-			resolver.resolve(result.rows[0]);
-		} else {
-			console.dir(profile);
-			var sql = 'insert into player (oauthid, oauthprovider, email, oauthdisplayname, created)' +
-				' values ($1, $2, $3, $4, $5) returning ' + returnedCols;
-			resolver.resolve(
-				this.queryRow(
-					sql,
-					[oauthid, provider, email, displayName, now()],
-					"insert_player",
-					false
-				)
-			);
-		}
-	});
-	return resolver.promise.bind(this);
+	let user = await this.queryOptionalRow(
+		`select ${returnedCols} from player where oauthprovider=$1 and oauthid=$2`,
+		[provider, oauthid],
+		"player_by_oauth"
+	);
+	if (user) return user;
+	console.dir(profile);
+	return this.queryRow(
+		'insert into player (oauthid, oauthprovider, email, oauthdisplayname, created)' +
+		` values ($1, $2, $3, $4, $5) returning ${returnedCols}`,
+		[oauthid, provider, email, displayName, now()],
+		"insert_player"
+	);
 }
 
 // returns an existing user found by his id
@@ -112,12 +92,13 @@ proto.getUserByName = function(username){
 }
 
 // updates the name, avatar_src and avatar_key
-proto.updateUser = function(user){
-	return this.execute(
+proto.updateUser = async function(user){
+	await this.execute(
 		'update player set name=$1, avatarsrc=$2, avatarkey=$3 where id=$4',
 		[user.name, user.avatarsrc, user.avatarkey, user.id],
 		"update_user"
-	).then(this.fixAllDialogRooms);
+	);
+	return this.fixAllDialogRooms();
 }
 
 // stores a record in the player_name_change table
@@ -141,12 +122,13 @@ proto.updateUserTzoffset = function(player){
 }
 
 // saves the additional optional user info (location, description, lang, website)
-proto.updateUserInfo = function(id, info){
-	return this.execute(
+proto.updateUserInfo = async function(id, info){
+	await this.execute(
 		"update player set description=$1, location=$2, url=$3, lang=$4 where id=$5",
 		[info.description, info.location, info.url, info.lang, id],
 		"update_user_info"
-	).then(this.fixAllDialogRooms);
+	);
+	return this.fixAllDialogRooms();
 }
 
 proto.getUserInfo = function(id){
@@ -195,18 +177,17 @@ proto.usersStartingWith = function(str, roomId, limit){
 }
 
 // returns a bot, creates it if necessary
-proto.getBot = function(botname){
-	return this.queryOptionalRow(
+proto.getBot = async function(botname){
+	let player = await this.queryOptionalRow(
 		'select id, name, bot, avatarsrc, avatarkey from player where name=$1 and bot is true',
 		[botname],
 		"get_bot"
-	).then(function(player){
-		return player || this.queryRow(
-			'insert into player (name, bot) values ($1, true) returning id, name, bot',
-			[botname],
-			"insert_bot"
-		)
-	})
+	);
+	return player || this.queryRow(
+		'insert into player (name, bot) values ($1, true) returning id, name, bot',
+		[botname],
+		"insert_bot"
+	);
 }
 
 ///////////////////////////////////////////// #prefs
@@ -256,22 +237,21 @@ proto.getWebPushSubscription = async function(userId, maxAge){
 
 ///////////////////////////////////////////// #rooms
 
-proto.createRoom = function(r, owners){
-	return this.queryRow(
+proto.createRoom = async function(r, owners){
+	let row = await this.queryRow(
 		'insert into room (name, private, listed, dialog, img, description, lang)'+
 		' values ($1, $2, $3, $4, $5, $6, $7) returning id',
 		[r.name, r.private, r.listed, r.dialog, r.img, r.description||'', r.lang||'en'],
 		"insert_room"
-	).then(function(row){
-		r.id = row.id;
-		return owners;
-	}).map(function(user){
-		return this.queryRow(
+	);
+	r.id = row.id;
+	for (let user of owners) {
+		await this.queryRow(
 			'insert into room_auth (room, player, auth, granted) values ($1, $2, $3, $4)',
 			[r.id, user.id, 'owner', now()],
 			"insert_room_owner"
 		);
-	})
+	}
 }
 
 // note: doesn't update the tags
@@ -305,29 +285,25 @@ proto.fixAllDialogRooms = function(){
 }
 
 // obtains a lounge : a room initially made for a private discussion between two users
-proto.getLounge = function(userA, userB){
-	var resolver = Promise.defer();
-	this.client.query(
+proto.getLounge = async function(userA, userB){
+	let lounge = await this.queryOptionalRow(
 		"select * from room r, room_auth aa, room_auth ab"+
 		" where r.private is true and r.listed is false and r.dialog is true"+
 		" and aa.room=r.id and aa.player=$1 and aa.auth>='admin'"+
 		" and ab.room=r.id and ab.player=$2 and ab.auth>='admin'"+
 		" and not exists(select * from room_auth where room=r.id and player!=$1 and player!=$2)",
 		[userA.id, userB.id],
-		(err, res)=>{
-			if (err) return resolver.reject(err);
-			if (res.rows.length) return resolver.resolve(res.rows[0]);
-			var	name = userA.name + ' & ' + userB.name,
-				description = 'A private lounge for '+userA.name+' and '+userB.name,
-				room = {name:name, description:description, private:true, listed:false, dialog:true};
-			room.lang = userA.lang || userB.lang || 'en'; // userA usually is a "completeUser"
-			this.createRoom(room, [userA, userB])
-			.then(()=> {
-				resolver.resolve(room);
-			});
-		}
+		"get_lounge"
 	);
-	return resolver.promise.bind(this);
+	if (lounge) return lounge;
+	let room = {
+		name: `${userA.name} & ${userB.name}`,
+		description: `A private lounge for ${userA.name} and ${userB.name}`,
+		private:true, listed:false, dialog:true
+	};
+	room.lang = userA.lang || userB.lang || 'en'; // userA usually is a "completeUser"
+	await this.createRoom(room, [userA, userB]);
+	return room;
 }
 
 // returns an existing room found by its id
@@ -413,26 +389,25 @@ proto.listTags = function(){
 	);
 }
 
-proto.setRoomTags = function(roomId, tags){
-	var	values = [],
+proto.setRoomTags = async function(roomId, tags){
+	let	values = [],
 		args = [],
 		i = 1;
-	tags.forEach(t=>{
-		values.push("($"+(i++)+",$"+(i++)+")");
+	for (let t of tags) {
+		values.push(`($${i++},$${i++})`);
 		args.push(roomId, t);
-	});
-	return this.execute(
+	}
+	await this.execute(
 		"delete from room_tag where room=$1",
 		[roomId],
 		"delete_room_tags"
-	).then(function(){
-		if (!args.length) return;
-		return this.execute(
-			"insert into room_tag (room, tag) values " + values.join(","),
-			args,
-			"insert_room_tags"
-		);
-	});
+	);
+	if (!args.length) return;
+	return this.execute(
+		`insert into room_tag (room, tag) values ${values.join(",")}`,
+		args,
+		"insert_room_tags"
+	);
 }
 
 proto.getTag = function(name){
@@ -520,9 +495,10 @@ proto.listRoomAuths = function(roomId){
 
 // do actions on user rights
 // userId : id of the user doing the action (at least an admin of the room)
-proto.changeRights = function(actions, userId, room){
-	return Promise.map(actions, (a)=>{
-		var sql, args;
+proto.changeRights = async function(actions, userId, room){
+	let results = [];
+	for (let a of actions) {
+		let sql, args;
 		switch (a.cmd) {
 		case "insert_auth": // we can assume there's no existing auth
 			sql = "insert into room_auth (room, player, auth, granter, granted) values ($1, $2, $3, $4, $5)";
@@ -555,18 +531,18 @@ proto.changeRights = function(actions, userId, room){
 			args = [a.id, room.id];
 			break;
 		}
-		return this.execute(sql, args, "change_rights");
-	});
+		results.push(await this.execute(sql, args, "change_rights"));
+	}
+	return results;
 }
 
-proto.checkAuthLevel = function(roomId, userId, minimalLevel){
-	return this.queryOptionalRow(
+proto.checkAuthLevel = async function(roomId, userId, minimalLevel){
+	let row = await this.queryOptionalRow(
 		"select auth from room_auth where player=$1 and room=$2 and auth>=$3",
 		[userId, roomId, minimalLevel],
 		"check_auth_level"
-	).then(function(row){
-		return row ? row.auth : false;
-	});
+	);
+	return row ? row.auth : false;
 }
 
 proto.getAuthLevel = function(roomId, userId){
@@ -703,9 +679,8 @@ proto.getRoomUserActiveBan = function(roomId, userId){
 //     getMessages(roomId, userId, n, false, '>=', A);
 // The last messages may contain the id of the previous or following messages (the one
 //  that we didn't fetch because of N)
-proto.getMessages = function(roomId, userId, N, asc, c1, s1, c2, s2){
-	var	args = [roomId, userId, N],
-		messages,
+proto.getMessages = async function(roomId, userId, N, asc, c1, s1, c2, s2){
+	let	args = [roomId, userId, N],
 		sql = 'select message.id, author, player.name as authorname, player.bot,'+
 		' player.avatarsrc as avs, player.avatarkey as avk,'+
 		' room, content, message.created as created, message.changed,'+
@@ -713,23 +688,20 @@ proto.getMessages = function(roomId, userId, N, asc, c1, s1, c2, s2){
 		' left join message_vote on message.id=message and message_vote.player=$2'+
 		' inner join player on author=player.id where room=$1';
 	if (s1) {
-		sql += ' and message.id'+c1+'$4';
+		sql += ` and message.id${c1}$4`;
 		args.push(s1);
 		if (s2) {
-			sql += ' and message.id'+c2+'$5';
+			sql += ` and message.id${c2}$5`;
 			args.push(s2);
 		}
 	}
-	sql += ' order by message.id '+ ( asc ? 'asc' : 'desc') + ' limit $3';
-	return this.queryRows(sql, args, "get_messages")
-	.then(function(rows){
-		messages = rows;
-		return rows.length<N ? 0 : this.getNextMessageId(roomId, rows[rows.length-1].id, asc);
-	})
-	.then(function(next){
-		if (next) messages[messages.length-1][asc?'next':'prev']=next.mid;
-		return messages;
-	});
+	sql += ` order by message.id ${asc ? 'asc' : 'desc'} limit $3`;
+	let messages = await this.queryRows(sql, args, "get_messages");
+	if (messages.length>=N) {
+		let next = await this.getNextMessageId(roomId, messages[messages.length-1].id, asc);
+		if (next) messages[messages.length-1][asc?'next':'prev'] = next.mid;
+	}
+	return messages;
 }
 
 // uses index message_room_id
@@ -936,20 +908,19 @@ proto.getMessage = async function(messageId, userId, addPrevAndNext){
 	return message;
 }
 
-proto._insertMessage = function(m){
-	return this.queryRow(
+proto._insertMessage = async function(m){
+	let row = await this.queryRow(
 		'insert into message (room, author, content, created) values ($1, $2, $3, $4) returning id',
 		[m.room, m.author, m.content, m.created],
 		"insert_message"
-	).then(function(row){
-		m.id = row.id;
-		return m;
-	});
+	);
+	m.id = row.id;
+	return m;
 }
 
 
-proto._updateMessage = function(m, dontCheckAge){
-	var	savedAuthorname = m.authorname,
+proto._updateMessage = async function(m, dontCheckAge){
+	let	savedAuthorname = m.authorname,
 		args = [m.content, m.changed||0, m.id, m.room, m.author],
 		name = "update_message",
 		sql = 'update message set content=$1, changed=$2 where id=$3 and room=$4 and author=$5';
@@ -960,25 +931,14 @@ proto._updateMessage = function(m, dontCheckAge){
 		sql += ' and created>$6';
 	}
 	sql += ' returning *';
-	return this.queryRow(sql, args, name)
-	.then(function(m){
-		m.authorname = savedAuthorname;
-		if (m.content.length || m.created<now()-config.maxAgeForMessageTotalDeletion) return m;
-		console.log("db delete ping on update", m.id)
-		return this.execute(
-			"delete from ping where message=$1", [m.id], "delete_message_ping"
-		).then(function(){
-			return this.execute(
-				"delete from message_vote where message=$1", [m.id], "delete_message_vote"
-			)
-		}).then(function(){
-			return this.execute(
-				"delete from message where id=$1", [m.id], "delete_message"
-			)
-		}).then(function(){
-			return m
-		});
-	});
+	m = await this.queryRow(sql, args, name);
+	m.authorname = savedAuthorname;
+	if (m.content.length || m.created<now()-config.maxAgeForMessageTotalDeletion) return m;
+	console.log("db delete ping on update", m.id)
+	await this.execute("delete from ping where message=$1", [m.id], "delete_message_ping");
+	await this.execute("delete from message_vote where message=$1", [m.id], "delete_message_vote");
+	await this.execute("delete from message where id=$1", [m.id], "delete_message");
+	return m;
 }
 
 // if id is set, updates the message if the author & room matches
@@ -996,15 +956,13 @@ proto.storeMessage = function(m, dontCheckAge){
 }
 
 // expr must be made of literals only, its values being given in exprArgs ($2, $3, etc.)
-proto.updateGetMessage = function(messageId, expr, userId, ...exprArgs){
-	return this.execute(
+proto.updateGetMessage = async function(messageId, expr, userId, ...exprArgs){
+	await this.execute(
 		`update message set ${expr} where id=$1`,
 		[messageId, ...exprArgs],
 		"update_message_expr"
-	)
-	.then(function(){
-		return this.getMessage(messageId, userId);
-	});
+	);
+	return this.getMessage(messageId, userId);
 }
 
 proto.getLastMessageId = function(roomId){
@@ -1128,72 +1086,61 @@ function voteColumn(level){
 	}
 }
 
-proto.addVote = function(roomId, userId, messageId, level){
+proto.addVote = async function(roomId, userId, messageId, level){
 	let col = voteColumn(level);
-	return this.queryOptionalRow(
+	let nb = await this.queryOptionalRow(
 		"insert into message_vote (message, player, vote) select $1, $2, $3" +
 		" where exists(select * from message where id=$1 and room=$4)", // security check
 		[messageId, userId, level, roomId],
 		"add_vote"
-	)
-	.then(function(nb){
-		if (nb) return this.updateGetMessage(messageId, `${col}=${col}+$2`, userId, nb);
-	});
+	);
+	if (nb) return this.updateGetMessage(messageId, `${col}=${col}+$2`, userId, nb);
 }
 
-proto.removeVote = function(roomId, userId, messageId, level){
+proto.removeVote = async function(roomId, userId, messageId, level){
 	let col = voteColumn(level);
-	return this.execute(
+	let res = await this.execute(
 		"delete from message_vote where message=$1 and player=$2 and vote=$3",
 		[messageId, userId, level],
 		"delete_vote"
-	)
-	.then(function(res){
-		if (res.rowCount) {
-			return this.updateGetMessage(messageId, `${col}=${col}-1`, userId);
-		}
-	});
+	);
+	if (res.rowCount) {
+		return this.updateGetMessage(messageId, `${col}=${col}-1`, userId);
+	}
 }
 
 // to be used in the specific case a vote is changed (for example was "thumb up" and is now "star"
-proto.updateVote = function(roomId, userId, messageId, removedVoteLevel, addedVoteLevel){
+proto.updateVote = async function(roomId, userId, messageId, removedVoteLevel, addedVoteLevel){
 	let	removedCol = voteColumn(removedVoteLevel),
 		addedCol = voteColumn(addedVoteLevel);
-	return this.execute(
+	let res = await this.execute(
 		"update message_vote set vote=$3 where message=$1 and player=$2",
 		[messageId, userId, addedVoteLevel],
 		"update_vote"
-	)
-	.then(function(res){
-		if (res.rowCount) {
-			return this.updateGetMessage(
-				messageId,
-				`${removedCol}=${removedCol}-1,${addedCol}=${addedCol}+1`,
-				userId
-			);
-		}
-	});
+	);
+	if (res.rowCount) {
+		return this.updateGetMessage(
+			messageId,
+			`${removedCol}=${removedCol}-1,${addedCol}=${addedCol}+1`,
+			userId
+		);
+	}
 }
 
 // the administrative unpin removes all pins. Pins of other users are converted to stars (except the message's author).
-proto.unpin = function(roomId, userId, messageId){
-	return this.execute(
+proto.unpin = async function(roomId, userId, messageId){
+	let res = await this.execute(
 		"update message_vote set vote='star' where message=$1 and player!=$2 and vote='pin'" +
 		" and exists(select * from message where id=$1 and room=$3)",
 		[messageId, userId, roomId],
 		"unpin_message"
-	).then(function(res){
-		return [
-			res.rowCount,
-			this.execute(
-				"delete from message_vote where message=$1 and vote='pin'",
-				[messageId],
-				"remove_pin_vote"
-			)
-		];
-	}).spread(function(nbconversions){
-		return this.updateGetMessage(messageId, "pin=0,star=star+$2", userId, nbconversions);
-	})
+	);
+	await this.execute(
+		"delete from message_vote where message=$1 and vote='pin'",
+		[messageId],
+		"remove_pin_vote"
+	);
+	return this.updateGetMessage(messageId, "pin=0,star=star+$2", userId, res.rowCount);
 }
 
 //////////////////////////////////////////////// #plugin
@@ -1232,15 +1179,13 @@ proto.deletePlayerPluginInfo = function(plugin, userId){
 
 //////////////////////////////////////////////// #patches & versions
 
-proto.getComponentVersion = function(component){
-	return this.queryOptionalRow(
+proto.getComponentVersion = async function(component){
+	let row = await this.queryOptionalRow(
 		"select version from db_version where component=$1",
 		[component],
 		"component_version"
-	)
-	.then(function(row){
-		return row ? row.version : 0;
-	});
+	);
+	return row ? row.version : 0;
 }
 
 // applies the not yet applied patches for a component. This is automatically called
@@ -1248,65 +1193,48 @@ proto.getComponentVersion = function(component){
 //  initial installation of the plugin)
 //  Returns a promise
 exports.upgrade = function(component, patchSubDirectory){
-	let	patchDirectory = path.resolve(__dirname, '..', patchSubDirectory),
-		startVersion,
-		endVersion;
-	return on(component)
-	.then(proto.getComponentVersion)
-	.then(version => {
-		console.log('Component '+component+' : current version='+version);
-		startVersion = version;
-	})
-	.then(()=>fs.readdirAsync(patchDirectory))
-	.then(names =>
-		names.map(name => {
-			var m = name.match(/^(\d+)-(.*).sql$/);
+	let patchDirectory = path.resolve(__dirname, '..', patchSubDirectory);
+	return exports.do(async function(con){
+		let startVersion = await con.getComponentVersion(component);
+		console.log(`Component ${component} : current version=${startVersion}`);
+		let patches = (await fs.promises.readdir(patchDirectory))
+		.map(name => {
+			let m = name.match(/^(\d+)-(.*).sql$/);
 			return m ? { name:m[2], num:+m[1], filename:name } : null;
 		})
 		.filter(p => p && p.num>startVersion)
-		.sort((a, b) => a.num-b.num)
-	)
-	.then(function(patches){
-		if (!patches.length) return console.log('Component '+component+' is up to date.');
-		endVersion = patches[patches.length-1].num;
-		console.log('Component '+component+' must be upgraded from version '+startVersion+' to '+endVersion);
-		return Promise.cast(patches).bind(this)
-		.then(proto.begin)
-		.reduce(function(_, patch){
-			console.log('Applying patch '+patch.num+' : '+patch.name);
-			return Promise.cast(patchDirectory+'/'+patch.filename).bind(this)
-			.then(fs.readFileAsync.bind(fs))
-			.then(buffer =>
-				buffer.toString()
+		.sort((a, b) => a.num-b.num);
+		if (!patches.length) return console.log(`Component ${component} is up to date.`);
+		let endVersion = patches[patches.length-1].num;
+		console.log(`Component ${component} must be upgraded from version ${startVersion} to ${endVersion}`);
+		try {
+			await con.begin();
+			for (let patch of patches) {
+				console.log(`Applying patch ${patch.num} : ${patch.name}`);
+				let buffer = await fs.promises.readFile(`${patchDirectory}/${patch.filename}`);
+				let statements = buffer.toString()
 				.replace(/^\s*(#|--).*$/gm, '')
 				.split(';')
-				.map(s => s.trim()).filter(Boolean)
-			).map(function(statement){
-				console.log(' Next statement :', statement);
-				return this.executeRaw(statement)
-			});
-		}, 'see https://github.com/petkaantonov/bluebird/issues/70')
-		.then(function(){
-			return this.execute("delete from db_version where component=$1", [component], "delete db_version", false)
-		})
-		.then(function(){
-			return this.execute(
+				.map(s => s.trim()).filter(Boolean);
+				for (let statement of statements) {
+					console.log(' Next statement :', statement);
+					await con.executeRaw(statement);
+				}
+			}
+			await con.execute("delete from db_version where component=$1", [component], "delete db_version");
+			await con.execute(
 				"insert into db_version (component,version) values($1,$2)",
 				[component, endVersion],
 				"insert_db_version"
-			)
-		})
-		.then(proto.commit)
-		.then(function(){
-			console.log('Component '+component+' successfully upgraded to version '+endVersion)
-		})
-		.catch(function(err){
+			);
+			await con.commit();
+			console.log(`Component ${component} successfully upgraded to version ${endVersion}`);
+		} catch (err) {
 			console.log('An error prevented DB upgrade : ', err);
 			console.log('All changes are rollbacked');
-			return this.rollback();
-		});
-	})
-	.finally(proto.off);
+			await con.rollback();
+		}
+	});
 }
 
 //////////////////////////////////////////////// #global API
@@ -1348,7 +1276,7 @@ var ps = exports.ps = function(sql, conditions, postConditions){
 
 // must be called before any call to connect
 // Returns a promise which is resolved when the db is ready
-exports.init = function(miaouConfig){
+exports.init = async function(miaouConfig){
 	config = miaouConfig;
 	if (config.database.native_pg) {
 		console.log("Using native driver to connect to PostgreSQL");
@@ -1358,64 +1286,39 @@ exports.init = function(miaouConfig){
 	}
 	pg.defaults.parseInt8 = true;
 	pool = new pg.Pool(config.database);
-	return pool.connect()
-	.then(function(client){
+	try {
+		let client = await pool.connect();
+		client.release();
 		console.log('Connection to PostgreSQL database successful');
-		return exports.upgrade('core', 'sql/patches');
-	})
-	.catch(function(err){
+		await exports.upgrade('core', 'sql/patches');
+	} catch (err) {
 		console.log('Connection to PostgreSQL database failed');
 		console.log(err);
-	});
-}
-
-// returns a promise bound to a connection, available to issue queries
-//  The connection must be released using off
-var on = exports.on = function(val){
-	var con = new Con();
-	return new Promise(function(resolve, reject){
-		pool.connect(function(err, client, done){
-			if (err) {
-				reject(err);
-			} else {
-				con.client = client;
-				con.done = done;
-				resolve(val);
-			}
-		});
-	}).bind(con);
+	}
 }
 
 // releases the connection which returns to the pool
-proto.off = function(v){
-	if (this instanceof Con) {
-		if (this.done) {
-			this.done();
-			this.done = null;
-		} else {
-			console.log('connection already released'); // no worry
-		}
-	} else {
-		console.log('not a connection!'); // if this happens, there's probably a leaked connection
+proto.off = function(){
+	if (this.client) {
+		this.client.release();
+		this.client = null;
 	}
-	return v;
 }
 
-// simplified function to be used with async functions, opening and releasing the connection
-// fun must be an async function taking an open connection as argument
-proto.do = function(fun, onerror){
-	return this.on()
-	.then(function(){
-		return fun(this);
-	})
-	.catch(function(err){
-		if (onerror) {
-			onerror(err);
-		} else {
-			throw err;
-		}
-	})
-	.finally(this.off);
+// opens a connection, calls fun with it as argument, then releases it.
+// Returns a promise resolved with what fun returns.
+// If onerror is provided, it's called with the error when one occurs
+exports.do = async function(fun, onerror){
+	let con = new Con();
+	try {
+		con.client = await pool.connect();
+		return await fun(con);
+	} catch (err) {
+		if (!onerror) throw err;
+		onerror(err);
+	} finally {
+		con.off();
+	}
 }
 
 // Queries the database. Returns a promise resolved with an array [rows, res]
@@ -1448,113 +1351,85 @@ proto._query = function(sql, args, name){
 				resolve([res.rows, res]);
 			}
 		});
-	}).bind(this);
+	});
 }
 
-proto.queryRows = function(sql, args, name){
-	return this._query(sql, args, name)
-	.spread((rows, res) => rows);
+proto.queryRows = async function(sql, args, name){
+	let [rows] = await this._query(sql, args, name);
+	return rows;
 }
 
-proto.execute = function(sql, args, name){
-	return this._query(sql, args, name)
-	.spread((rows, res) => res);
+proto.execute = async function(sql, args, name){
+	let [, res] = await this._query(sql, args, name);
+	return res;
 }
 
-proto.executeRaw = function(sql){
-	return this._query(sql, null, "raw_statement")
-	.spread((rows, res) => res);
+proto.executeRaw = async function(sql){
+	let [, res] = await this._query(sql, null, "raw_statement");
+	return res;
 }
 
-proto.queryValue = function(sql, args, name){
-	return this._query(sql, args, name)
-	.spread((rows, res) => {
-		if (rows.length) {
-			for (var key in rows[0]) return rows[0][key];
-		}
+proto.queryValue = async function(sql, args, name){
+	let [rows] = await this._query(sql, args, name);
+	if (rows.length) {
+		for (let key in rows[0]) return rows[0][key];
+	}
+	return null;
+}
+
+proto.queryOptionalRow = async function(sql, args, name){
+	let [rows, res] = await this._query(sql, args, name);
+	if (rows.length) {
+		return rows[0];
+	} else if (res.rowCount) {
+		return res.rowCount;
+	} else {
 		return null;
-	});
-}
-
-proto.queryOptionalRow = function(sql, args, name){
-	return this._query(sql, args, name)
-	.spread((rows, res) => {
-		if (rows.length) {
-			return rows[0];
-		} else if (res.rowCount) {
-			return res.rowCount;
-		} else {
-			return null;
-		}
-	});
+	}
 }
 
 // throws a NoRowError if no row was found (select) or affected (insert, delete, update)
-proto.queryRow = function(sql, args, name){
-	return this._query(sql, args, name)
-	.spread((rows, res) => {
-		if (rows.length) {
-			return rows[0];
-		} else if (res.rowCount) {
-			return res.rowCount;
-		} else {
-			console.log("Unexpectedly Missing Row in");
-			logQuery(sql, args);
-			throw new NoRowError();
-		}
-	});
+proto.queryRow = async function(sql, args, name){
+	let [rows, res] = await this._query(sql, args, name);
+	if (rows.length) {
+		return rows[0];
+	} else if (res.rowCount) {
+		return res.rowCount;
+	} else {
+		console.log("Unexpectedly Missing Row in");
+		logQuery(sql, args);
+		throw new NoRowError();
+	}
 }
 
 // exemple : upsert('pref', 'value', 'normal', 'player', 3, 'name', 'notif')
 // This code will be removed as soon as postgresql 9.5 is available...
-proto.upsert = function(table, changedColumn, newValue, conditions){
-	let	resolver = Promise.defer(),
-		sql = "update "+table+" set "+changedColumn+"=$1",
+proto.upsert = async function(table, changedColumn, newValue, ...conditions){
+	let	sql = `update ${table} set ${changedColumn}=$1`,
 		args = [newValue],
 		colnames = [changedColumn],
-		nbConditions = (arguments.length-3)>>1;
-	for (var i=0; i<nbConditions; i++) {
-		colnames.push(arguments[i*2+3]);
-		sql += (i ? " and " : " where ") + arguments[i*2+3] + "=$"+(i+2)
-		args.push(arguments[i*2+4]);
+		nbConditions = conditions.length>>1;
+	for (let i=0; i<nbConditions; i++) {
+		colnames.push(conditions[i*2]);
+		sql += `${i ? " and " : " where "}${conditions[i*2]}=$${i+2}`;
+		args.push(conditions[i*2+1]);
 	}
-	this.client.query(sql, args, (err, res)=>{
-		if (err) {
-			console.log('Error in query:');
-			logQuery(sql, args);
-			resolver.reject(err);
-			return;
-		}
-		if (res.rowCount) {
-			resolver.resolve();
-			return;
-		}
-		var	valnums = ["$1"];
-		for (var i=0; i<nbConditions; i++) {
-			valnums.push('$'+(i+2));
-		}
-		sql = "insert into "+table+"("+colnames.join(',')+") values("+valnums.join(',')+")";
-		this.client.query(sql, args, function(err, res){
-			if (err) {
-				console.log('Error in query:');
-				logQuery(sql, args);
-				resolver.reject(err);
-			} else {
-				resolver.resolve();
-			}
-		});
-	});
-	return resolver.promise.bind(this);
+	let res = await this.execute(sql, args, `upsert_${table}_update`);
+	if (res.rowCount) return;
+	let valnums = args.map((_, i) => `$${i+1}`);
+	await this.execute(
+		`insert into ${table}(${colnames.join(',')}) values(${valnums.join(',')})`,
+		args,
+		`upsert_${table}_insert`
+	);
 }
 
-;['begin', 'rollback', 'commit'].forEach(function(s){
-	proto[s] = function(arg){
-		return this.executeRaw(s)
-		.then(function(){
-			return arg
-		})
+for (let s of ['begin', 'rollback', 'commit']) {
+	proto[s] = async function(arg){
+		await this.executeRaw(s);
+		return arg;
 	}
-});
+}
 
 for (var fname in proto) {
 	if (proto.hasOwnProperty(fname) && typeof proto[fname] === "function") {

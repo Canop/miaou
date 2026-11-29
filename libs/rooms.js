@@ -1,6 +1,5 @@
 "use strict";
-const	Promise = require("bluebird"),
-	auths = require('./auths.js'),
+const	auths = require('./auths.js'),
 	server = require('./server.js'),
 	BoundedCache = require('bounded-cache'),
 	prefs = require('./prefs.js'),
@@ -75,13 +74,11 @@ class MemRoom{
 //   accessRequests, // unanswered access requests
 //  }
 exports.mem = function(roomId){
-	var memroom = memobjects.get(roomId);
+	let memroom = memobjects.get(roomId);
 	if (memroom) {
 		if (memroom.resolvers) {
 			console.log("memroom", roomId, "-> WAIT load");
-			var resolver = Promise.defer();
-			memroom.resolvers.push(resolver);
-			return resolver.promise;
+			return new Promise(resolve => memroom.resolvers.push({resolve}));
 		}
 		return memroom;
 	}

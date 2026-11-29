@@ -40,29 +40,25 @@ exports.ensureComplete = function(req, res, next){
 
 // handles get and post of the simple profile creation/edition ('/username' requests)
 exports.appAllUsername = function(req, res){
-	var error = '';
-	db.on()
-	.then(function(){
-		if (req.method==='POST') {
-			var name = req.body.name;
-			if (naming.isUsernameForbidden(name)) {
-				error = "Sorry, that username is reserved.";
-				return;
+	db.do(async function(con){
+		let error = '';
+		try {
+			if (req.method==='POST') {
+				let name = req.body.name;
+				if (naming.isUsernameForbidden(name)) {
+					error = "Sorry, that username is reserved.";
+				} else if (name!=req.user.name && naming.isValidUsername(name)) {
+					req.user.name = name;
+					await con.updateUser(req.user);
+					await con.insertNameChange(req.user);
+				}
 			}
-			if (name!=req.user.name && naming.isValidUsername(name)) {
-				req.user.name = name;
-				return this.updateUser(req.user).then(function(){
-					return this.insertNameChange(req.user);
-				});
-			}
+		} catch (err) {
+			console.log('Err...', err);
+			error = err;
 		}
-	}).catch(function(err){
-		console.log('Err...', err);
-		error = err;
-	}).then(function(){
-		return prefs.theme(this, req.user.id, req.query.theme);
-	}).then(function(theme){
-		var	hasValidName = naming.isValidUsername(req.user.name);
+		let	theme = await prefs.theme(con, req.user.id, req.query.theme),
+			hasValidName = naming.isValidUsername(req.user.name);
 		res.render('username.pug', {
 			vars: {
 				me: req.user,
@@ -72,10 +68,10 @@ exports.appAllUsername = function(req, res){
 			suggestedName:  hasValidName ? req.user.name : naming.suggestUsername(req.user.oauthdisplayname || ''),
 			error
 		});
-	}).catch(function(err){
+	}, function(err){
 		console.log('err in appAllUsername');
 		server.renderErr(req, res, err);
-	}).finally(db.off)
+	});
 }
 
 function authToRole(auth, rprivate){

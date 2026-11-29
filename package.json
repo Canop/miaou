@@ -9,7 +9,6 @@
   },
   "dependencies": {
     "@passport-next/passport-google-oauth2": "github:passport-next/passport-google-oauth2",
-    "bluebird": "^3.7.2",
     "body-parser": ">=1.5.2",
     "bounded-cache": ">=0.0.0",
     "busboy": "^0.3.0",

@@ -5,18 +5,16 @@ exports.configure = function(miaou){
 	return this;
 }
 
-function la(ct){
-	return this.listRoomAuths(ct.shoe.room.id)
-	.filter(a => a.auth==="admin" || a.auth==="owner")
-	.then(function(auths){
-		ct.nostore = true;
-		var lines = [
-			"Room admins:", "user|level", ":-:|:-:",
-			...auths.map(a => a.name + "|" + a.auth).sort()
-		];
-		ct.reply(lines.join("\n"), true);
-		ct.end();
-	});
+async function la(ct){
+	let auths = (await this.listRoomAuths(ct.shoe.room.id))
+	.filter(a => a.auth==="admin" || a.auth==="owner");
+	ct.nostore = true;
+	let lines = [
+		"Room admins:", "user|level", ":-:|:-:",
+		...auths.map(a => `${a.name}|${a.auth}`).sort()
+	];
+	ct.reply(lines.join("\n"), true);
+	ct.end();
 }
 
 function lu(ct){

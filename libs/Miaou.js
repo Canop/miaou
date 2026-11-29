@@ -76,12 +76,10 @@ class Miaou{
 
 	// returns a promise
 	requestTag(tag){
-		return this.db.on(tag.name)
-		.then(this.db.getTag)
-		.then(function(existingTag){
-			if (!existingTag) return this.createTag(tag.name, tag.description);
-		})
-		.finally(this.db.off);
+		return this.db.do(async function(con){
+			let existingTag = await con.getTag(tag.name);
+			if (!existingTag) await con.createTag(tag.name, tag.description);
+		});
 	}
 }
 

@@ -184,16 +184,15 @@ exports.emitAccessRequestAnswer = function(roomId, userId, granted, message){
 }
 
 // fetch a page of messages in DB and send them to the shoe socket
-function emitMessages(shoe, asc, N, c1, s1, c2, s2){
-	return this.getMessages(shoe.room.id, shoe.publicUser.id, N, asc, c1, s1, c2, s2).then(function(messages){
-		for (var i=0; i<messages.length; i++) {
-			for (var j=0; j<onSendMessagePlugins.length; j++) {
-				onSendMessagePlugins[j].onSendMessage(shoe, messages[i], shoe.emit);
-			}
-			pageBoxer.onSendMessage(shoe, messages[i], shoe.emit);
+async function emitMessages(con, shoe, asc, N, c1, s1, c2, s2){
+	let messages = await con.getMessages(shoe.room.id, shoe.publicUser.id, N, asc, c1, s1, c2, s2);
+	for (let message of messages) {
+		for (let plugin of onSendMessagePlugins) {
+			plugin.onSendMessage(shoe, message, shoe.emit);
 		}
-		shoe.emit('messages', messages);
-	});
+		pageBoxer.onSendMessage(shoe, message, shoe.emit);
+	}
+	shoe.emit('messages', messages);
 }
 
 // to be used by bots, creates a message, store it in db and emit it to the room
@@ -374,22 +373,18 @@ function handleUserInRoom(socket, completeUser){
 	socket
 	.on('completeusername', function(query, cb){
 		if (!shoe.room || !query.start) return;
-		db.on()
-		.then(function(){
-			return this.usersStartingWith(query.start, shoe.room.id, 10);
-		}).then(function(list){
+		db.do(async function(con){
+			let list = await con.usersStartingWith(query.start, shoe.room.id, 10);
 			if (query.roomAuthors) list = list.filter(r=>r.lir);
 			cb(list.map(item => item.name));
-		})
-		.catch(err => console.log('ERR in PM :', err))
-		.finally(db.off);
+		}, err => console.log('ERR in PM :', err));
 	})
 	.on('disconnect', function(){
 		if (shoe.room) {
 			if (welcomed && memroom) {
-				db.on([shoe.room.id, shoe.publicUser.id, memroom.lastMessageId])
-				.spread(db.updateWatch)
-				.finally(db.off);
+				let	roomId = shoe.room.id,
+					lastMessageId = memroom.lastMessageId;
+				db.do(con => con.updateWatch(roomId, shoe.publicUser.id, lastMessageId));
 			}
 			if (!shoe.userSocket(shoe.completeUser.id, true)) {
 				socket.broadcast.to(shoe.room.id).emit('leave', shoe.publicUser);
@@ -440,7 +435,7 @@ function handleUserInRoom(socket, completeUser){
 			shoe.room = r;
 			socket.join(shoe.room.id);
 			socket.emit('config', clientConfig);
-			await emitMessages.call(con, shoe, false, nbMessagesAtLoad); // do we really need to await ?
+			await emitMessages(con, shoe, false, nbMessagesAtLoad); // do we really need to await ?
 			for (let plugin of onNewShoePlugins) {
 				plugin.onNewShoe(shoe);
 			}
@@ -502,15 +497,10 @@ function handleUserInRoom(socket, completeUser){
 		var roomId = request.room, publicUser = shoe.publicUser;
 		var bo = bench.start("ws / request access");
 		console.log(publicUser.name + ' requests access to room ' + roomId);
-		db.on()
-		.then(function(){
+		db.do(async function(con){
 			throttle();
-			return this.deleteAccessRequests(roomId, publicUser.id)
-		})
-		.then(function(){
-			return this.insertAccessRequest(roomId, publicUser.id, (request.message||'').slice(0, 200))
-		})
-		.then(function(ar){
+			await con.deleteAccessRequests(roomId, publicUser.id);
+			let ar = await con.insertAccessRequest(roomId, publicUser.id, (request.message||'').slice(0, 200));
 			ar.user = publicUser;
 			socket.broadcast.to(roomId).to('w'+roomId).emit('request', ar);
 			popon(socketWaitingApproval, o => o.socket===socket ); // cleans the pre_request
@@ -518,9 +508,7 @@ function handleUserInRoom(socket, completeUser){
 				socket:socket, userId:publicUser.id, roomId:roomId, ar:ar
 			});
 			bo.end();
-		})
-		.catch(err => console.log(err)) // well...
-		.finally(db.off);
+		}, err => console.log(err)); // well...
 	})
 	.on('error', function(e){
 		console.log('socket.io error:', e);
@@ -542,22 +530,19 @@ function handleUserInRoom(socket, completeUser){
 			fixSearchOptions(search, shoe.publicUser.id, shoe.room);
 			let row = await con.searchFirstId(search);
 			let mid = row.mid; // can be undefined?
-			await emitMessages.call(con, shoe, false, nbMessagesBeforeTarget, '<=', mid)
-			await emitMessages.call(con, shoe, true, nbMessagesAfterTarget, '>', mid)
+			await emitMessages(con, shoe, false, nbMessagesBeforeTarget, '<=', mid)
+			await emitMessages(con, shoe, true, nbMessagesAfterTarget, '>', mid)
 			socket.emit('go_to', mid);
 		});
 	});
 
-	on('get_around', function(data){
+	on('get_around', async function(data){
 		throttle();
-		return db.on()
-		.then(function(){
-			return emitMessages.call(this, shoe, false, nbMessagesBeforeTarget+1, '<=', data.target)
-		}).then(function(){
-			return emitMessages.call(this, shoe, true, nbMessagesAfterTarget, '>', data.target)
-		}).then(function(){
+		await db.do(async function(con){
+			await emitMessages(con, shoe, false, nbMessagesBeforeTarget+1, '<=', data.target);
+			await emitMessages(con, shoe, true, nbMessagesAfterTarget, '>', data.target);
 			socket.emit('go_to', data.target);
-		}).finally(db.off);
+		});
 	});
 
 	on('get_message', async function(mid){
@@ -584,46 +569,37 @@ function handleUserInRoom(socket, completeUser){
 		});
 	});
 
-	on('get_newer', function(cmd){
-		return db.on([shoe, true, nbMessagesPerPage, '>=', cmd.from, '<', cmd.until])
-		.spread(emitMessages)
-		.finally(db.off);
+	on('get_newer', async function(cmd){
+		await db.do(con => emitMessages(con, shoe, true, nbMessagesPerPage, '>=', cmd.from, '<', cmd.until));
 	});
 
-	on('get_older', function(cmd){
+	on('get_older', async function(cmd){
 		if (!shoe.room) return;
-		return db.on([shoe, false, nbMessagesPerPage, '<=', cmd.from, '>', cmd.until])
-		.spread(emitMessages)
-		.finally(db.off);
+		await db.do(con => emitMessages(con, shoe, false, nbMessagesPerPage, '<=', cmd.from, '>', cmd.until));
 	});
 
-	on('grant_access', function(grant){ // grant: {user:{id,name}, pingId, pingContent}
+	on('grant_access', async function(grant){ // grant: {user:{id,name}, pingId, pingContent}
 		throttle();
 		if (!(shoe.room.auth==='admin'||shoe.room.auth==='owner')) return;
-		return db.on(grant.user.id)
-		.then(db.getUserById)
-		.then(function(user){
-			if (!user) throw 'User "'+grant.userId+'" not found';
-			return [user, this.getAuthLevel(shoe.room.id, user.id)]
-		})
-		.spread(function(user, authLevel){
+		await db.do(async function(con){
+			let user = await con.getUserById(grant.user.id);
+			let authLevel = await con.getAuthLevel(shoe.room.id, user.id);
 			if (authLevel) throw "you can't grant access to this user, he has already access to the room";
-			let text = "@"+user.name+" has been granted access by @"+shoe.publicUser.name;
+			let text = `@${user.name} has been granted access by @${shoe.publicUser.name}`;
 			shoe.emitBotFlakeToRoom(bot, text, shoe.room.id);
-			return this.changeRights([
+			await con.changeRights([
 				{cmd:"insert_auth", user:user.id, auth:"member"}, {cmd:"delete_ar", user:user.id}
 			], shoe.publicUser.id, shoe.room);
-		}).then(function(){
 			exports.emitAccessRequestAnswer(shoe.room.id, grant.user.id, true);
 			if (grant.pingId) {
-				exports.pingUser.call(
-					this, shoe.room,
+				await exports.pingUser.call(
+					con, shoe.room,
 					grant.user.name, grant.pingId, shoe.publicUser.name, grant.pingContent
 				);
 			}
-		}).catch(function(e){
+		}, function(e){
 			shoe.error(e);
-		}).finally(db.off);
+		});
 	});
 
 	on('hist', async function(search){ // request for histogram data
@@ -754,9 +730,9 @@ function handleUserInRoom(socket, completeUser){
 				m.vote = '?';
 			}
 			for (let p of onSendMessagePlugins) {
-				p.onSendMessage(this, m, send);
+				p.onSendMessage(shoe, m, send);
 			}
-			pageBoxer.onSendMessage(this, m, send);
+			pageBoxer.onSendMessage(shoe, m, send);
 			send('message', m);
 			if (commandTask.replyContent) {
 				let txt = commandTask.replyContent;
@@ -846,47 +822,49 @@ function handleUserInRoom(socket, completeUser){
 		});
 	});
 
-	on('mod_delete', function(ids){
+	on('mod_delete', async function(ids){
 		throttle();
 		if (!shoe.room) return;
 		if (!(shoe.room.auth==='admin'||shoe.room.auth==='owner')) return;
-		return db.on(ids)
-		.map(db.getMessage)
-		.map(function(m){
-			var now = (Date.now()/1000|0);
-			// We fix the room in the message
-			// to trigger a security exception if user tried
-			// to mod_delete a message of another room
-			m.room = shoe.room.id;
-			m.content = "!!deleted by:" + shoe.publicUser.id + ' on:'+ now + ' ' + m.content;
-			return this.storeMessage(m, true)
-		})
-		.map(function(m){
-			io.sockets.in(shoe.room.id).emit('message', clean(m));
-		})
-		.catch(function(err){
+		await db.do(async function(con){
+			let messages = [];
+			for (let id of ids) {
+				messages.push(await con.getMessage(id));
+			}
+			let now = (Date.now()/1000|0);
+			for (let i=0; i<messages.length; i++) {
+				let m = messages[i];
+				// We fix the room in the message
+				// to trigger a security exception if user tried
+				// to mod_delete a message of another room
+				m.room = shoe.room.id;
+				m.content = `!!deleted by:${shoe.publicUser.id} on:${now} ${m.content}`;
+				messages[i] = await con.storeMessage(m, true);
+			}
+			for (let m of messages) {
+				io.sockets.in(shoe.room.id).emit('message', clean(m));
+			}
+		}, function(err){
 			shoe.error('error in mod_delete');
 			console.log('error in mod_delete', err);
-		})
-		.finally(db.off);
+		});
 	});
 
 	on('pm', async function(otherUserId){
 		throttle();
 		await db.do(async function(con){
-			await pm.openPmRoom.call(con, shoe, otherUserId);
+			await pm.openPmRoom(con, shoe, otherUserId);
 		});
 	});
 
-	on('rm_ping', function(mid){
+	on('rm_ping', async function(mid){
 		//console.log('rm_ping', mid, shoe.publicUser.id);
 		throttle();
 		// remove the ping(s) related to that message and propagate to other sockets of same user
-		return db.on([mid, shoe.publicUser.id])
-		.spread(db.deletePing)
-		.then(function(){
+		await db.do(async function(con){
+			await con.deletePing(mid, shoe.publicUser.id);
 			shoe.emitToAllSocketsOfUser('rm_ping', mid, true);
-		}).finally(db.off);
+		});
 	});
 
 	on('rm_pings', async function(mids){
@@ -916,13 +894,12 @@ function handleUserInRoom(socket, completeUser){
 		});
 	});
 
-	on('start_watch', function(){
-		return db.on(completeUser.id)
-		.then(db.listUserWatches)
-		.then(function(watches){
+	on('start_watch', async function(){
+		await db.do(async function(con){
+			let watches = await con.listUserWatches(completeUser.id);
 			socket.emit('wat', watches);
 			shoe.emitToAllSocketsOfUser('watch_raz', shoe.room.id);
-			for (var w of watches) {
+			for (let w of watches) {
 				if (w.id!==shoe.room.id) {
 					socket.join('w'+w.id);
 					io.sockets.in(w.id).emit('enter', shoe.publicUser);
@@ -930,41 +907,33 @@ function handleUserInRoom(socket, completeUser){
 				watchset.add(w.id);
 			}
 			socket.emit('watch_started');
-		})
-		.catch(function(err){
+		}, function(err){
 			shoe.error(err);
-		}).finally(db.off)
+		});
 	})
 
-	on('unpin', function(mid){
+	on('unpin', async function(mid){
 		throttle();
 		if (!(shoe.room.auth==='admin'||shoe.room.auth==='owner')) return;
-		return db.on([shoe.room.id, shoe.publicUser.id, mid])
-		.spread(db.unpin)
-		.then(function(updatedMessage){
-			var lm = clean(updatedMessage);
+		await db.do(async function(con){
+			let lm = clean(await con.unpin(shoe.room.id, shoe.publicUser.id, mid));
 			socket.emit('message', lm);
 			socket.broadcast.to(shoe.room.id).emit('message', messageWithoutUserVote(lm));
-			return memroom.updateNotables(this);
-		})
-		.catch(err => console.log('ERR in vote handling:', err))
-		.finally(db.off);
+			await memroom.updateNotables(con);
+		}, err => console.log('ERR in vote handling:', err));
 	});
 
-	on('unwat', function(roomId){
+	on('unwat', async function(roomId){
 		throttle();
-		return db.on([roomId, shoe.publicUser.id])
-		.spread(db.deleteWatch)
-		.then(function(){
+		await db.do(async function(con){
+			await con.deleteWatch(roomId, shoe.publicUser.id);
 			if (roomId!==shoe.room.id) socket.leave('w'+roomId);
-			var sockets = shoe.allSocketsOfUser();
-			for (var s of sockets) {
+			for (let s of shoe.allSocketsOfUser()) {
 				s.emit('unwat', roomId);
 			}
 			socket.broadcast.to(roomId).emit('leave', shoe.publicUser);
 			watchset.delete(roomId);
-		})
-		.finally(db.off);
+		});
 	});
 
 	on('vote', async function(vote){
@@ -1005,43 +974,34 @@ function handleUserInRoom(socket, completeUser){
 		});
 	});
 
-	on('wat', function(roomId){
+	on('wat', async function(roomId){
 		throttle();
-		return db.on([roomId, shoe.publicUser.id])
-		.spread(db.insertWatch) // we don't check the authorization because it's checked at selection
-		.then(function(){
-			return this.fetchRoomAndUserAuth(roomId, shoe.publicUser.id);
-		})
-		.then(function(r){
+		await db.do(async function(con){
+			// we don't check the authorization because it's checked at selection
+			await con.insertWatch(roomId, shoe.publicUser.id);
+			let r = await con.fetchRoomAndUserAuth(roomId, shoe.publicUser.id);
 			if (r.private && !r.auth) throw new Error('Unauthorized user');
 			if (roomId!==shoe.room.id) socket.join('w'+roomId);
 			watchset.add(roomId);
-			var sockets = shoe.allSocketsOfUser();
-			for (var s of sockets) {
+			for (let s of shoe.allSocketsOfUser()) {
 				s.emit('wat', [{id:r.id, name:r.name, private:r.private, dialog:r.dialog}]);
 			}
 			socket.broadcast.to(roomId).emit('enter', shoe.publicUser);
-		})
-		.catch(function(err){
+		}, function(err){
 			shoe.error(err);
-		})
-		.finally(db.off);
+		});
 	});
 
-	on('watch_raz', function(roomId){
+	on('watch_raz', async function(roomId){
 		throttle();
 		if (!roomId) {
 			roomId = shoe.room.id;
 		}
 		shoe.emitToAllSocketsOfUser('watch_raz', roomId);
-		return db.on()
-		.then(function(){
-			return rooms.mem.call(this, roomId)
-		})
-		.then(function(mr){
-			return this.updateWatch(roomId, shoe.publicUser.id, mr.lastMessageId);
-		})
-		.finally(db.off);
+		await db.do(async function(con){
+			let mr = await rooms.mem.call(con, roomId);
+			await con.updateWatch(roomId, shoe.publicUser.id, mr.lastMessageId);
+		});
 	});
 
 	on('web-push_register', function(obj){
@@ -1088,11 +1048,9 @@ exports.listen = function(server, sessionStore, cookieParser){
 		if (!room) return die("no room in socket's session");
 		var userId = session.passport.user;
 		if (!userId) return die("no authenticated user in socket's session");
-		db.on(userId)
-		.then(db.getUserById)
+		db.do(con => con.getUserById(userId))
 		.then(function(completeUser){
 			handleUserInRoom(socket, completeUser);
-		}).catch(die)
-		.finally(db.off);
+		}).catch(die);
 	});
 }

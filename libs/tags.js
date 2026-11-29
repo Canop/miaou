@@ -9,26 +9,19 @@ exports.configure = function(miaou){
 
 exports.appGetJsonTag = function(req, res){
 	res.setHeader("Cache-Control", "public, max-age=120"); // 2 minutes
-	db.on(req.query.name)
-	.then(db.getTag)
-	.then(function(tag){
+	db.do(async function(con){
+		let tag = await con.getTag(req.query.name);
 		res.json({tag});
-	})
-	.catch(function(err){
+	}, function(err){
 		res.json({error: err.toString()});
-	})
-	.finally(db.off);
+	});
 }
 
 exports.appGetJsonTags = function(req, res){
-	db.on(req.query.pattern)
-	.then(db.searchTags)
-	.then(function(tags){
-		res.json(tags);
-	})
-	.catch(function(err){
+	db.do(async function(con){
+		res.json(await con.searchTags(req.query.pattern));
+	}, function(err){
 		res.json({error: err.toString()});
-	})
-	.finally(db.off);
+	});
 }
 
