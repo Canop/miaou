@@ -123,8 +123,8 @@ const checks = [
 	},
 ];
 
-exports.init = function(miaou){
-	var badging = miaou.plugin("badging");
+exports.init = async function(miaou){
+	let badging = miaou.plugin("badging");
 	if (!badging) {
 		console.log("Badging plugin not available for Miaou badges");
 		return;
@@ -134,18 +134,12 @@ exports.init = function(miaou){
 		console.log("No Official Room specified for Miaou. Plugin 'miaou-badges' is disabled.");
 		return;
 	}
-	return miaou.requestTag({
+	await miaou.requestTag({
 		name: "Miaou",
 		description: "All about Miaou",
 		condition: "Discuss Miaou usage, features, bugs, installation, code, etc."
-	})
-	.then(function(){
-		return miaou.db.on()
-		.then(function(){
-			return registerBadges(this, badging);
-		})
-		.finally(miaou.db.off);
 	});
+	await miaou.db.do(con => registerBadges(con, badging));
 }
 
 async function registerBadges(con, badging){

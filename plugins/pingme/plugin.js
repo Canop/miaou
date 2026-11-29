@@ -26,12 +26,11 @@ const durationUnits = [
 // fetches the alarm from BD
 function load(){
 	// in case the restart is slow, it's better playing recently expired alarms
-	var time = Math.floor(Date.now()/1000) - 3*60;
+	let time = Math.floor(Date.now()/1000) - 3*60;
 	// we don't do it immediately, because user reconnexion has priority
 	setTimeout(function(){
-		db.on()
-		.then(function(){
-			return this.queryRows(
+		db.do(async function(con){
+			let alarms = await con.queryRows(
 				"select p.name as username, m.room, m.created,"+
 				" a.message, a.ping_date as date, a.alarm_text as text,"+
 				" a.repeat as repeat"+
@@ -41,14 +40,11 @@ function load(){
 				[time],
 				"list_pingme_alarms"
 			);
-		})
-		.then(function(alarms){
 			console.log('loaded alarms:', alarms.length);
-			alarms.forEach(function(alarm){
+			for (let alarm of alarms) {
 				programPing(alarm);
-			});
-		})
-		.finally(db.off);
+			}
+		});
 	}, 15*1000);
 }
 

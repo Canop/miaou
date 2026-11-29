@@ -3,8 +3,7 @@
 // maybeAPingOrReply !!game @otherPlayer jsonEncodedGame
 // The state of a game isn't sent at each move : clients update it themselves using the moves
 
-const	Promise = require("bluebird"),
-	cache = require('bounded-cache')(300),
+const	cache = require('bounded-cache')(300),
 	suggest = require('./suggest.js'),
 	tournament = require('./tournament.js'),
 	tribostats = require('./tribostats.js'),
@@ -46,20 +45,17 @@ exports.init = async function(miaou){
 	await badges.init(miaou);
 }
 
-// returns a bound promise opening a connection to the db
-//  and returning both the message and the game whose id is passed
-// The caller **must** end the promise chain with off
-function dbGetGame(mid){
-	return db.on().then(function(){
-		return cache.get(mid) || this.getMessage(mid).then(function(m){
-			var	json = m.content.match(/!!game @\S{3,} (.*)$/)[1],
-				g = JSON.parse(json);
-			gametypes[g.type].restore(g);
-			var data = [m, g];
-			cache.set(mid, data);
-			return data;
-		});
-	});
+// returns both the message and the game whose id is passed
+async function getGame(con, mid){
+	let data = cache.get(mid);
+	if (!data) {
+		let	m = await con.getMessage(mid),
+			g = JSON.parse(m.content.match(/!!game @\S{3,} (.*)$/)[1]);
+		gametypes[g.type].restore(g);
+		data = [m, g];
+		cache.set(mid, data);
+	}
+	return data;
 }
 
 function newGame(type, players){
@@ -163,48 +159,47 @@ async function onBotCommand(cmd, args, bot, m){
 }
 
 exports.accept = function(mid, accepter, room){
-	dbGetGame(mid).spread(function(m, game){
+	db.do(async function(con){
+		let [m, game] = await getGame(con, mid);
 		game.players[0].id = accepter.id;
 		game.status = 'running';
 		m.changed = Date.now()/1000|0;
 		storeInMess(m, game, room);
-		return this.storeMessage(m, true);
-	}).then(function(m){
+		m = await con.storeMessage(m, true);
 		ws.emitToRoom(m.room, 'message', m);
-	}).finally(db.off);
-}
-
-// must be called with context a connected db
-function pingOpponents(move, game, message){
-	var	player = game.players[move.p],
-		opponents = game.players.filter((_, i) => i!==move.p);
-	opponents.forEach(opponent=>{
-		ws.pingUser.call(
-			this,
-			message.room, opponent.name, message.id, player.name,
-			player.name + " made a move"
-		);
 	});
 }
 
+async function pingOpponents(con, move, game, message){
+	let	player = game.players[move.p],
+		opponents = game.players.filter((_, i) => i!==move.p);
+	for (let opponent of opponents) {
+		await ws.pingUser.call(
+			con,
+			message.room, opponent.name, message.id, player.name,
+			`${player.name} made a move`
+		);
+	}
+}
+
 exports.move = function(mid, encodedMove, room){
-	dbGetGame(mid).spread(function(m, game){
-		var	gametype = gametypes[game.type],
+	db.do(async function(con){
+		let	[m, game] = await getGame(con, mid),
+			gametype = gametypes[game.type],
 			move = gametype.decodeMove(encodedMove);
-		if (gametype.isValid(game, move)) {
-			game.moves += encodedMove;
-			gametype.apply(game, move);
-			storeInMess(m, game, room);
-			ws.emitToRoom(m.room, 'ludo.move', {mid:m.id, move:move});
-			m.changed = Date.now()/1000|0;
-			rooms.updateMessage(m);
-			return this.storeMessage(m, true).then(function(m){
-				return pingOpponents.call(this, move, game, m);
-			});
-		} else {
+		if (!gametype.isValid(game, move)) {
 			console.log('ludo : illegal move', move);
+			return;
 		}
-	}).finally(db.off);
+		game.moves += encodedMove;
+		gametype.apply(game, move);
+		storeInMess(m, game, room);
+		ws.emitToRoom(m.room, 'ludo.move', {mid:m.id, move:move});
+		m.changed = Date.now()/1000|0;
+		rooms.updateMessage(m);
+		m = await con.storeMessage(m, true);
+		await pingOpponents(con, move, game, m);
+	});
 }
 
 exports.onNewShoe = function(shoe){

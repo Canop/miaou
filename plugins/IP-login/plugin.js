@@ -13,22 +13,19 @@ function IPLoginStrategy(){
 }
 util.inherits(IPLoginStrategy, passport.Strategy);
 IPLoginStrategy.prototype.authenticate = function(req){
-	var ipmap = config.pluginConfig["IP-login"].logins;
-	var s = this;
-	db.on()
-	.then(function(){
-		var username = ipmap[req.ip];
-		if (!username) {
-			console.log("No login registered for IP "+req.ip);
-			s.fail({message:"No login registered for IP "+req.ip});
-			return;
-		}
-		return this.getUserByName(username).then(function(user){
-			if (user) return s.success(user);
-			console.log('User '+username+' Not Found');
-			s.fail({message:'User Not Found'});
-		});
-	}).finally(db.off);
+	let	ipmap = config.pluginConfig["IP-login"].logins,
+		username = ipmap[req.ip];
+	if (!username) {
+		console.log(`No login registered for IP ${req.ip}`);
+		this.fail({message:`No login registered for IP ${req.ip}`});
+		return;
+	}
+	db.do(async con => {
+		let user = await con.getUserByName(username);
+		if (user) return this.success(user);
+		console.log(`User ${username} Not Found`);
+		this.fail({message:'User Not Found'});
+	});
 }
 
 exports.init = function(miaou){

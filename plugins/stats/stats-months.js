@@ -1,5 +1,4 @@
-const	Promise = require("bluebird"),
-	fmt = require("../../libs/fmt.js"),
+const	fmt = require("../../libs/fmt.js"),
 	bench = require("../../libs/bench.js");
 
 let	cacheMonths = [],

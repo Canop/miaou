@@ -67,27 +67,35 @@ function matrixInfo(messages){
 	return players;
 }
 
-exports.onCommand = function(ct, id){
-	console.log("==================================\ntribostats "+ct.args);
-	var keepBots = ct.args==="players";
-	return this.queryRows(
-		"select id, content from message where room=$1 and content like '!!game %' limit $2", [ct.shoe.room.id, 1000]
-	)
-	.map(function(m){
+// returns the messages of the room holding a started Tribo game, with the game in g
+async function getGameMessages(con, roomId, keepBots){
+	let rows = await con.queryRows(
+		"select id, content from message where room=$1 and content like '!!game %' limit $2", [roomId, 1000]
+	);
+	let messages = [];
+	for (let m of rows) {
 		try {
 			m.g = JSON.parse(m.content.match(/{.*$/)[0]);
-			return m;
 		} catch (e) {
-			console.log('invalid game message id='+m.id);
-			return null;
+			console.log(`invalid game message id=${m.id}`);
+			continue;
 		}
-	})
-	.filter(function(m){
-		return m && m.g && m.g.type==="Tribo"
+		if (
+			m.g && m.g.type==="Tribo"
 			&& m.g.scores
 			&& (m.g.status==="running"||m.g.status==="finished")
 			&& (keepBots||m.g.players[0].name!=="meow")
-	})
+		) {
+			messages.push(m);
+		}
+	}
+	return messages;
+}
+
+exports.onCommand = function(ct, id){
+	console.log("==================================\ntribostats "+ct.args);
+	var keepBots = ct.args==="players";
+	return getGameMessages(this, ct.shoe.room.id, keepBots)
 	.then(function(messages){
 		var	title,
 			cols,

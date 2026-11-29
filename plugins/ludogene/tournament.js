@@ -30,24 +30,23 @@ async function write(roomId, content){
 	await ws.botMessage(bot, roomId, content);
 }
 function listPlayers(ct, gameType){
-	var roomId = ct.shoe.room.id;
-	db.on().then(function(){
-		return this.queryRows(
+	let roomId = ct.shoe.room.id;
+	db.do(async function(con){
+		let players = await con.queryRows(
 			"select author id, (select name from player where player.id=author) from message"+
 			" where star>0 and room=$1 and content not like '!!deleted%' group by author",
 			[roomId],
 			"ludogene / list players"
 		);
-	}).then(function(players){
-		var lines = [];
+		let lines = [];
 		lines.push(titles.list);
 		lines.push("id|name");
 		lines.push(":-:|:-:");
-		players.forEach(function(p){
-			lines.push(p.id+'|'+p.name);
-		});
+		for (let p of players) {
+			lines.push(`${p.id}|${p.name}`);
+		}
 		write(roomId, lines.join('\n'));
-	}).finally(db.off);
+	});
 }
 
 // creates the games
@@ -89,36 +88,37 @@ function startTournament(ct, gameType){
 	});
 }
 
-// context must be a db con
-function getGames(roomId, gameType){
-	return this.queryRow(
+// throws a NoRowError if the tournament isn't started
+async function getGames(con, roomId, gameType){
+	let tournamentStartMessage = await con.queryRow(
 		"select id from message where room=$1 and author=$2"+
-		" and content like '"+titles.start+"%'"+
+		` and content like '${titles.start}%'`+
 		" order by id desc limit 1",
 		[roomId, bot.id],
 		"ludogene / fuzzy"
-	)
-	.then(function(tournamentStartMessage){
-		return this.queryRows(
-			"select message.id, content, changed from message"+
-			" where room=$1 and id>$2 and content like '!!game %'",
-			[roomId, tournamentStartMessage.id],
-			"ludogene / tournament messages"
-		);
-	})
-	.map(function(m){
+	);
+	let rows = await con.queryRows(
+		"select message.id, content, changed from message"+
+		" where room=$1 and id>$2 and content like '!!game %'",
+		[roomId, tournamentStartMessage.id],
+		"ludogene / tournament messages"
+	);
+	let messages = [];
+	for (let m of rows) {
 		try {
 			m.g = JSON.parse(m.content.match(/{.*$/)[0]);
-			return m;
 		} catch (e) {
-			console.log('invalid game message id='+m.id);
-			return null;
+			console.log(`invalid game message id=${m.id}`);
+			continue;
 		}
-	})
-	.filter(function(m){
-		return m && m.g && m.g.type===gameType
-			&& !(removedPlayers.has(m.g.players[0].name) || removedPlayers.has(m.g.players[1].name));
-	});
+		if (
+			m.g && m.g.type===gameType
+			&& !(removedPlayers.has(m.g.players[0].name) || removedPlayers.has(m.g.players[1].name))
+		) {
+			messages.push(m);
+		}
+	}
+	return messages;
 }
 
 const specifics = {
@@ -147,18 +147,23 @@ const specifics = {
 	}
 }
 
-function writeScore(ct, gameType){
-	var	roomId = ct.shoe.room.id;
-	let now = Date.now()/1000|0;
-	let specific = specifics[gameType];
-	return db.on([roomId, gameType])
-	.spread(getGames)
-	.filter(function(m){
-		return m.g.scores;
-	})
-	.reduce(function(map, m){
+async function writeScore(ct, gameType){
+	let	roomId = ct.shoe.room.id,
+		now = Date.now()/1000|0,
+		specific = specifics[gameType],
+		messages;
+	try {
+		messages = await db.do(con => getGames(con, roomId, gameType));
+	} catch (e) {
+		if (!(e instanceof db.NoRowError)) throw e;
+		ct.reply("Tournament not started");
+		return;
+	}
+	let map = new Map;
+	for (let m of messages) {
+		if (!m.g.scores) continue;
 		m.g.players.forEach(function(p, i){
-			var pm = map.get(p.id);
+			let pm = map.get(p.id);
 			if (!pm) {
 				pm = p;
 				pm.nbGames = 0;
@@ -185,75 +190,63 @@ function writeScore(ct, gameType){
 				&& m.changed < now - 30*60
 			) pm.nbDrops++;
 		});
-		return map;
-	}, new Map)
-	.then(function(map){
-		var players = Array.from(map.values());
-		players = players.sort((a, b) => b.sumGains-a.sumGains);
-		write(roomId, titles.score + "\n" + fmt.tbl({
-			rank: true,
-			cols: [
-				'Player',
-				'Finished',
-				'Drops',
-				'Wins',
-				...specific.additionalColumns.map(c=>c.name),
-				'Mean Gain',
-				'Score'
-			],
-			rows: players.map(function(p, i){
-				var	meanGain = p.sumGains / p.nbFinishedGames;
-				return [
-					"["+p.name+"](u/"+p.id+")",
-					p.nbFinishedGames,
-					p.nbDrops || " ",
-					p.nbWins || " ",
-					...specific.additionalColumns.map(c=>p[c.key]||" "),
-					meanGain ? meanGain.toFixed(1) : ' ',
-					p.sumGains
-				];
-			})
-		}));
-	})
-	.catch(db.NoRowError, function(){
-		ct.reply("Tournament not started");
-	})
-	.finally(db.off);
+	}
+	let players = Array.from(map.values()).sort((a, b) => b.sumGains-a.sumGains);
+	write(roomId, titles.score + "\n" + fmt.tbl({
+		rank: true,
+		cols: [
+			'Player',
+			'Finished',
+			'Drops',
+			'Wins',
+			...specific.additionalColumns.map(c=>c.name),
+			'Mean Gain',
+			'Score'
+		],
+		rows: players.map(function(p){
+			let meanGain = p.sumGains / p.nbFinishedGames;
+			return [
+				`[${p.name}](u/${p.id})`,
+				p.nbFinishedGames,
+				p.nbDrops || " ",
+				p.nbWins || " ",
+				...specific.additionalColumns.map(c=>p[c.key]||" "),
+				meanGain ? meanGain.toFixed(1) : ' ',
+				p.sumGains
+			];
+		})
+	}));
 }
 
-function listGames(ct, gameType){
-	let roomId = ct.shoe.room.id;
-	let specific = specifics[gameType];
-	return db.on([roomId, gameType])
-	.spread(getGames)
-	.then(function(messages){
-		var lines = [titles.games];
-		lines.push('Player 1|Player 2|Result|Player 1 Gain|Player 2 Gain');
-		lines.push(lines[lines.length-1].replace(/[^|]+/g, ':-:'));
-		messages.forEach(function(m){
-			var g = m.g;
-			var r;
-			if (g.status==='finished') {
-				r = g.players[0].name+'('+g.scores[0]+') - '+ g.players[1].name+'('+g.scores[1]+')';
-			} else {
-				r = 'Waiting for **'+g.players[g.current||0].name+'**';
-			}
-			let cells = [
-				g.players[0].name,
-				g.players[1].name,
-				"["+r+"](#"+m.id+")"
-			];
-			if (g.status == "finished") {
-				cells.push(specific.gain(g, 0, specific.isWinner(g, 0)));
-				cells.push(specific.gain(g, 1, specific.isWinner(g, 1)));
-			} else {
-				cells.push(" ", " ");
-			}
-			lines.push(cells.join('|'));
-		});
-		write(roomId, lines.join('\n'));
-	})
-	.finally(db.off);
+async function listGames(ct, gameType){
+	let	roomId = ct.shoe.room.id,
+		specific = specifics[gameType],
+		messages = await db.do(con => getGames(con, roomId, gameType)),
+		lines = [titles.games];
+	lines.push('Player 1|Player 2|Result|Player 1 Gain|Player 2 Gain');
+	lines.push(lines[lines.length-1].replace(/[^|]+/g, ':-:'));
+	for (let m of messages) {
+		let	g = m.g,
+			r;
+		if (g.status==='finished') {
+			r = `${g.players[0].name}(${g.scores[0]}) - ${g.players[1].name}(${g.scores[1]})`;
+		} else {
+			r = `Waiting for **${g.players[g.current||0].name}**`;
+		}
+		let cells = [
+			g.players[0].name,
+			g.players[1].name,
+			`[${r}](#${m.id})`
+		];
+		if (g.status == "finished") {
+			cells.push(specific.gain(g, 0, specific.isWinner(g, 0)));
+			cells.push(specific.gain(g, 1, specific.isWinner(g, 1)));
+		} else {
+			cells.push(" ", " ");
+		}
+		lines.push(cells.join('|'));
+	}
+	write(roomId, lines.join('\n'));
 }
 
 

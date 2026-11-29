@@ -13,8 +13,8 @@ exports.init = function(miaou){
 	db.upgrade(exports.name, path.resolve(__dirname, 'sql'));
 }
 
-function addAlert(roomId, messageId, userId){
-	return this.execute(
+function addAlert(con, roomId, messageId, userId){
+	return con.execute(
 		"insert into attention_alert (message, room, creator)"+
 		" select id, room, $3 from message where id=$1 and room=$2",
 		[messageId, roomId, userId],
@@ -22,29 +22,28 @@ function addAlert(roomId, messageId, userId){
 	)
 }
 
-function acknowledgeAlert(messageId, userId){
-	return this.execute(
+function acknowledgeAlert(con, messageId, userId){
+	return con.execute(
 		"insert into attention_seen (message, player) values ($1,$2)",
 		[messageId, userId],
 		"attention / ack_alert"
 	)
 }
-function removeAlert(roomId, messageId){
-	return this.execute(
+async function removeAlert(con, roomId, messageId){
+	let res = await con.execute(
 		"delete from attention_alert where room=$1 and message=$2",
 		[roomId, messageId],
 		"attention / delete_alert"
-	).then(function(res){
-		if (!res.rowCount) throw "no alert to remove";
-		return this.execute(
-			"delete from attention_seen where message=$1",
-			[messageId],
-			"attention / delete_alert_seen"
-		);
-	});
+	);
+	if (!res.rowCount) throw "no alert to remove";
+	await con.execute(
+		"delete from attention_seen where message=$1",
+		[messageId],
+		"attention / delete_alert_seen"
+	);
 }
-function getAlert(messageId, userId){
-	return this.queryOptionalRow(
+function getAlert(con, messageId){
+	return con.queryOptionalRow(
 		"select a.message, a.creator, a.room, s.player as seen"+
 		" from attention_alert a left join attention_seen s on a.message=s.message"+
 		" where a.message=$1",
@@ -56,38 +55,29 @@ exports.onNewShoe = function(shoe){
 	shoe.socket
 	.on('attention.alert', function(mid){
 		shoe.checkAuth('admin');
-		db.on([shoe.room.id, +mid, shoe.publicUser.id])
-		.spread(addAlert)
-		.then(function(){
+		db.do(async function(con){
+			await addAlert(con, shoe.room.id, +mid, shoe.publicUser.id);
 			shoe.emitToRoom('attention.alert', {message:mid, creator:shoe.publicUser.id});
-		})
-		.catch(e => console.log("error in attention.alert handling:", e) )
-		.finally(db.off);
+		}, e => console.log("error in attention.alert handling:", e));
 	})
 	.on('attention.ok', function(mid){
-		db.on([+mid, shoe.publicUser.id])
-		.spread(acknowledgeAlert)
-		.catch(e => console.log("error in attention.ok handling:", e) )
-		.finally(db.off);
+		db.do(
+			con => acknowledgeAlert(con, +mid, shoe.publicUser.id),
+			e => console.log("error in attention.ok handling:", e)
+		);
 	})
 	.on('attention.remove', function(mid){
 		shoe.checkAuth('admin');
-		db.on([shoe.room.id, +mid])
-		.spread(removeAlert)
-		.then(function(){
+		db.do(async function(con){
+			await removeAlert(con, shoe.room.id, +mid);
 			// todo check we removed something (security)
 			shoe.emitToRoom('attention.remove', mid);
-		})
-		.catch(e => console.log("error in attention.remove handling:", e) )
-		.finally(db.off);
+		}, e => console.log("error in attention.remove handling:", e));
 	})
 	.on('attention.query', function(mid){
-		db.on([+mid])
-		.spread(getAlert)
-		.then(function(alert){
+		db.do(async function(con){
+			let alert = await getAlert(con, +mid);
 			if (alert) shoe.emitToRoom('attention.alert', alert);
-		})
-		.catch(e => console.log("error in getAlert handling:", e) )
-		.finally(db.off);
+		}, e => console.log("error in getAlert handling:", e));
 	})
 }

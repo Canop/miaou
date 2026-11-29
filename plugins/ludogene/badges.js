@@ -86,23 +86,18 @@ const checks = [
 ]
 
 exports.init = function(miaou){
-	var badging = miaou.plugin("badging");
+	let badging = miaou.plugin("badging");
 	if (!badging) {
 		console.log("Badging plugin not available for Ludogene badges");
 		return;
 	}
-	gameTypes.forEach(gt=>{
+	for (let gt of gameTypes) {
 		rooms[gt] = miaou.conf("pluginConfig", "ludogene", gt, "room");
 		if (!rooms[gt]) {
-			console.log("No Official Room specified for " + gt +". Game badges are disabled.");
+			console.log(`No Official Room specified for ${gt}. Game badges are disabled.`);
 		}
-		return;
-	});
-	return miaou.db.on()
-	.then(function(){
-		return registerBadges(this, badging);
-	})
-	.finally(miaou.db.off);
+	}
+	return miaou.db.do(con => registerBadges(con, badging));
 }
 
 async function registerBadges(con, badging){

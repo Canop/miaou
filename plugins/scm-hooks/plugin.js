@@ -18,39 +18,31 @@ var	config,
 
 exports.name = "SCM-Hooks";
 
-// called with context the db, return a promise
-function initProvider(p){
-	return this.getBot(p.botName)
-	.then(function(bot){
-		p.bot = bot;
-		if (p.botAvatar.src===bot.avatarsrc && p.botAvatar.key===bot.avatarkey) return;
+async function initProvider(con, p){
+	let bot = await con.getBot(p.botName);
+	p.bot = bot;
+	if (p.botAvatar.src!==bot.avatarsrc || p.botAvatar.key!==bot.avatarkey) {
 		bot.avatarsrc = p.botAvatar.src;
 		bot.avatarkey = p.botAvatar.key;
-		return this.updateUser(bot);
-	})
-	.then(function(){
-		return this.getUserInfo(p.bot.id);
-	})
-	.then(function(info){
-		if (info.description===p.botInfo.description) return;
-		return this.updateUserInfo(p.bot.id, p.botInfo);
-	})
-	.then(function(){
-		bots.register(p.bot);
-		return p;
-	});
+		await con.updateUser(bot);
+	}
+	let info = await con.getUserInfo(bot.id);
+	if (info.description!==p.botInfo.description) {
+		await con.updateUserInfo(bot.id, p.botInfo);
+	}
+	bots.register(bot);
 }
 
-exports.init = function(miaou){
+exports.init = async function(miaou){
 	config = miaou.config;
 	db = miaou.db;
 	ws = miaou.lib("ws");
 	bots = miaou.lib("bots");
-	return db.upgrade(exports.name, path.resolve(__dirname, 'sql'))
-	.then(function(){
-		return db.on(providers)
-		.each(initProvider)
-		.finally(db.off);
+	await db.upgrade(exports.name, path.resolve(__dirname, 'sql'));
+	await db.do(async function(con){
+		for (let p of providers) {
+			await initProvider(con, p);
+		}
 	});
 }
 
@@ -58,69 +50,59 @@ exports.init = function(miaou){
 function getCallback(provider){
 	return config.server + "/" + provider.key + "-webhook";
 }
-function watchRepo(ct, provider, repo){
-	return db.on()
-	.then(function(){
-		return this.queryRow(
-			"select repo, nb_calls from scm_hook where provider=$1 and repo ilike $2",
-			[provider.key, repo],
-			"scm-hooks / repo"
-		); // throw NRE if unknown
-	})
-	.then(function(gh){
-		console.log("SCM Hook found:", gh);
-		return this.queryRow(
-			"insert into scm_hook_room (provider, repo, room) values($1,$2,$3) returning *",
-			[provider.key, gh.repo, ct.shoe.room.id],
-			"scm-hooks / insert hook_room"
-		);
-	})
-	.then(function(ghr){
-		ct.reply("The room is now hooked to "+ghr.repo);
-	})
-	.catch(db.NoRowError, function(){
+async function watchRepo(ct, provider, repo){
+	try {
+		await db.do(async function(con){
+			let gh = await con.queryRow(
+				"select repo, nb_calls from scm_hook where provider=$1 and repo ilike $2",
+				[provider.key, repo],
+				"scm-hooks / repo"
+			); // throw NRE if unknown
+			console.log("SCM Hook found:", gh);
+			let ghr = await con.queryRow(
+				"insert into scm_hook_room (provider, repo, room) values($1,$2,$3) returning *",
+				[provider.key, gh.repo, ct.shoe.room.id],
+				"scm-hooks / insert hook_room"
+			);
+			ct.reply(`The room is now hooked to ${ghr.repo}`);
+		});
+	} catch (e) {
+		if (!(e instanceof db.NoRowError)) throw e;
 		ct.reply(
 			"No webhook seems to be defined for repository `"+repo+"`.\n"
 			+" Check you correctly spelled the repository, then check the webhook configuration"
 			+" in the repository settings.\n"
 			+" The callback should be `"+getCallback(provider)+"`"
 		);
-	}).finally(db.off);
+	}
 }
 function unwatchRepo(ct, provider, repo){
-	return db.on()
-	.then(function(){
-		return this.execute(
+	return db.do(async function(con){
+		await con.execute(
 			"delete from scm_hook_room where provider=$1 and repo=$2 and room=$3",
 			[provider.key, repo, ct.shoe.room.id],
 			"scm-hooks / delete hook_room"
 		);
-	})
-	.then(function(){
-		ct.reply("The room is unhooked from "+repo);
-	}).finally(db.off);
+		ct.reply(`The room is unhooked from ${repo}`);
+	});
 }
 
 function listRepos(ct, provider){
-	return db.on()
-	.then(function(){
-		return this.queryRows(
+	return db.do(async function(con){
+		let rows = await con.queryRows(
 			"select repo from scm_hook_room where provider=$1 and room=$2",
 			[provider.key, ct.shoe.room.id],
 			"scm-hooks / delete room_repos"
 		);
-	})
-	.then(function(rows){
 		if (rows.length) {
 			ct.reply(
-				"Watched repositories:\n"+rows.map(function(row){
-					return "* ["+row.repo+"]("+provider.repoURL(row.repo)+")";
-				}).join('\n')
+				"Watched repositories:\n"
+				+ rows.map(row => `* [${row.repo}](${provider.repoURL(row.repo)})`).join('\n')
 			);
 		} else {
 			ct.reply("No repository is watched in this room");
 		}
-	}).finally(db.off);
+	});
 }
 
 async function onCommand(ct, provider){
@@ -149,10 +131,10 @@ async function onCommand(ct, provider){
 }
 
 function scmCalling(provider, req, res){
-	console.log("SCM "+provider.key+" CALLED");
+	console.log(`SCM ${provider.key} CALLED`);
 	console.log("headers:", req.headers);
 	console.log("body:", req.body);
-	var	queryRooms = req.query.rooms || req.query.room || "",
+	let	queryRooms = req.query.rooms || req.query.room || "",
 		rooms = queryRooms.split(/\D+/).filter(Boolean).map(Number),
 		anal;
 	try {
@@ -166,49 +148,38 @@ function scmCalling(provider, req, res){
 		return;
 	}
 	if (res) res.send('Okey');
-	db.on()
-	.then(function(){
-		return this.execute(
+	db.do(async function(con){
+		let updated = await con.execute(
 			"update scm_hook set nb_calls=nb_calls+1 where provider=$1 and repo=$2",
 			[provider.key, anal.repo],
 			"scm-hooks / update hook"
 		);
-	})
-	.then(function(res){
-		if (!res.rowCount) {
+		if (!updated.rowCount) {
 			console.log("NEW HOOK");
-			return this.execute(
+			await con.execute(
 				"insert into scm_hook (provider, repo, nb_calls) values($1,$2,1)",
 				[provider.key, anal.repo],
 				"scm-hooks / insert hook"
 			);
 		}
-	})
-	.then(function(){
-		return this.queryRows(
+		let rows = await con.queryRows(
 			"select room from scm_hook_room where provider=$1 and repo=$2",
 			[provider.key, anal.repo],
 			"scm-hooks / romm_hook"
 		);
-	})
-	.then(function(rows){
-		let con = this;
 		if (!anal.content) {
 			console.log("empty message not sent");
 			return;
 		}
-		rows.forEach(function(row){
+		for (let row of rows) {
 			if (rooms.length && rooms.indexOf(row.room)===-1) {
 				console.log("Not in white list:", row.room);
-				return;
+				continue;
 			}
-			return ws.botSendMessage(con, provider.bot, row.room, anal.content, anal.messageId)
-				.then(message=> {
-					if (anal.cb) anal.cb(message);
-				});
-		});
-	})
-	.finally(db.off);
+			let message = await ws.botSendMessage(con, provider.bot, row.room, anal.content, anal.messageId);
+			if (anal.cb) anal.cb(message);
+		}
+	});
 }
 
 exports.registerRoutes = function(map){

@@ -1,7 +1,6 @@
 // the github-identity plugin lets user prove what GitHub user
 // they are in Miaou
-var	Promise = require("bluebird"),
-	config,
+let	config,
 	request = require('request');
 
 exports.name = "GitHub";
@@ -10,46 +9,42 @@ function gistText(user){
 	return "I am the Miaou user with id "+user.id+" and name \""+user.name+"\" on "+config.server;
 }
 
-function fetch(url, p, cb){
+// returns a promise resolved with the body
+function fetch(url){
 	console.log('querying', url);
-	request({ url:url, headers:{'User-Agent': 'Canop/miaou'} }, function(error, res, body){
-		if (error || res.statusCode!==200) {
-			console.log("Error:", error);
-			console.log("statusCode:", res.statusCode);
-			console.log("body:", body);
-			return p.reject(new Error('Error in querying github.com'));
-		}
-		cb(body);
+	return new Promise(function(resolve, reject){
+		request({ url:url, headers:{'User-Agent': 'Canop/miaou'} }, function(error, res, body){
+			if (error || res.statusCode!==200) {
+				console.log("Error:", error);
+				console.log("statusCode:", res && res.statusCode);
+				console.log("body:", body);
+				return reject(new Error('Error in querying github.com'));
+			}
+			resolve(body);
+		});
 	});
 }
 
 // returns a promise
 // updates and provides in resolution the pluginPlayerInfos if successful, else throws an error
-function createProfile(user, ppi, vals){
-	var	p = Promise.defer(),
-		m = vals.gist_url.match(/([a-z0-9]{10,})\/?$/);
-	if (!m) p.reject("gist ID not found in URL");
-	var gid = m[1];
-	fetch('https://api.github.com/gists/'+gid, p, function(body){
-		var g = JSON.parse(body),
-			filenames = Object.keys(g.files);
-		console.log(g);
-		if (filenames.length!==1) return p.reject(new Error('Gist must contain exactly one file'));
-		if (!g.owner || !g.owner.html_url || !g.owner.login || !g.owner.id) {
-			return p.reject(new Error('Missing owner info'));
-		}
-		if (g.public !== true)  return p.reject(new Error("Gist isn't public"));
-		var file = g.files[filenames[0]];
-		fetch(file.raw_url, p, function(body){
-			if (body.trim()!==gistText(user)) return p.reject(new Error('Wrong text in gist'));
-			ppi.id = g.owner.id;
-			ppi.login = g.owner.login;
-			ppi.avatar = g.owner.avatar_url;
-			ppi.url = g.owner.html_url;
-			p.resolve(ppi);
-		});
-	});
-	return p.promise;
+async function createProfile(user, ppi, vals){
+	let m = vals.gist_url.match(/([a-z0-9]{10,})\/?$/);
+	if (!m) throw "gist ID not found in URL";
+	let	g = JSON.parse(await fetch(`https://api.github.com/gists/${m[1]}`)),
+		filenames = Object.keys(g.files);
+	console.log(g);
+	if (filenames.length!==1) throw new Error('Gist must contain exactly one file');
+	if (!g.owner || !g.owner.html_url || !g.owner.login || !g.owner.id) {
+		throw new Error('Missing owner info');
+	}
+	if (g.public !== true) throw new Error("Gist isn't public");
+	let body = await fetch(g.files[filenames[0]].raw_url);
+	if (body.trim()!==gistText(user)) throw new Error('Wrong text in gist');
+	ppi.id = g.owner.id;
+	ppi.login = g.owner.login;
+	ppi.avatar = g.owner.avatar_url;
+	ppi.url = g.owner.html_url;
+	return ppi;
 }
 
 // returns the HTML of the profile

@@ -1,6 +1,5 @@
 
-var	Promise = require("bluebird"),
-	seboxer = require("./se-boxer.js"),
+let	seboxer = require("./se-boxer.js"),
 	config,
 	https = require('follow-redirects').https;
 
@@ -9,46 +8,46 @@ exports.name = "StackOverflow";
 // returns a promise
 // updates and provides in resolution the pluginPlayerInfos if successful, else throws an error
 function createSOProfile(user, ppi, vals){
-	var 	p = Promise.defer(),
-		num = +vals.so_num;
-	var req = https.request({
-		hostname: "stackoverflow.com",
-		path: `users/${num}`,
-		method: "GET"
-	}, function(res){
-		var body = '';
-		res.on('data', function(chunk){
-			body += chunk;
-		}).on('end', function(){
-			var found, m, r=/<a[^<>]*href="([^"]+)"[^<>]*>([^<>]+)<\/a>/ig;
-			while ((m=r.exec(body))) {
-				if (m[1].indexOf(config.server)==0 && /\bmiaou\b/i.test(m[2])) {
-					// the following test isn't really secure if users change names
-					/*if (~m[2].split(/\w/).indexOf(user.name)) {
-						found = m[0];
-						console.log('found with username', found);
-					} else*/
-					if (m[1]===config.server+"/user/"+user.id) {
-						console.log('server:', config.server);
-						found = m[0];
-						console.log('found with user id', found);
-					} else {
-						console.log('url towards miaou but no proof', m[0]);
-					}
-					if (found) {
-						ppi.num = vals.so_num;
-						p.resolve(ppi);
+	let num = +vals.so_num;
+	return new Promise(function(resolve, reject){
+		let req = https.request({
+			hostname: "stackoverflow.com",
+			path: `users/${num}`,
+			method: "GET"
+		}, function(res){
+			let body = '';
+			res.on('data', function(chunk){
+				body += chunk;
+			}).on('end', function(){
+				let found, m, r=/<a[^<>]*href="([^"]+)"[^<>]*>([^<>]+)<\/a>/ig;
+				while ((m=r.exec(body))) {
+					if (m[1].indexOf(config.server)==0 && /\bmiaou\b/i.test(m[2])) {
+						// the following test isn't really secure if users change names
+						/*if (~m[2].split(/\w/).indexOf(user.name)) {
+							found = m[0];
+							console.log('found with username', found);
+						} else*/
+						if (m[1]===`${config.server}/user/${user.id}`) {
+							console.log('server:', config.server);
+							found = m[0];
+							console.log('found with user id', found);
+						} else {
+							console.log('url towards miaou but no proof', m[0]);
+						}
+						if (found) {
+							ppi.num = vals.so_num;
+							resolve(ppi);
+						}
 					}
 				}
-			}
-			p.reject("Required link wasn't found in Stack Overflow profile.");
+				reject("Required link wasn't found in Stack Overflow profile.");
+			});
 		});
+		req.on('error', function(e){
+			reject(e);
+		});
+		req.end();
 	});
-	req.on('error', function(e){
-		p.reject(e);
-	});
-	req.end();
-	return p.promise;
 }
 
 // returns the HTML of the profile
