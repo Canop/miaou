@@ -261,9 +261,10 @@ exports.pingUser = function(room, username, mid, authorname, content){
 		promise = Promise.resolve(room);
 	}
 	return promise.then((room)=>{
-		for (var clientId in io.sockets.connected) {
-			var socket = io.sockets.connected[clientId];
-			if (socket && socket.publicUser && socket.publicUser.name===username) {
+		let lname = username.toLowerCase();
+		for (let clientId in io.sockets.connected) {
+			let socket = io.sockets.connected[clientId];
+			if (socket && socket.publicUser && socket.publicUser.name.toLowerCase()===lname) {
 				socket.emit('pings', [{
 					r:room.id, rname:room.name, mid,
 					authorname, content
@@ -757,7 +758,7 @@ function handleUserInRoom(socket, completeUser){
 			if (!(m.id<=memroom.lastMessageId)) {
 				memroom.lastMessageId = m.id;
 			}
-			let	pingSet = new Set,
+			let	pingSet = new Set, // lowercased names
 				r = /(?:^|\s)@(\w[\w\-]{2,19})\b/g,
 				match;
 			while ((match=r.exec(m.content))) {
@@ -768,14 +769,14 @@ function handleUserInRoom(socket, completeUser){
 					} else {
 						let roomUsers = await con.listRoomUsers(shoe.room.id);
 						roomUsers.forEach(ru => {
-							pingSet.add(ru.name);
+							pingSet.add(ru.name.toLowerCase());
 						});
 					}
 				} else if (ping==="here") {
 					roomSockets(shoe.room.id)
 					.concat(roomSockets('w'+shoe.room.id))
 					.forEach(s => {
-						pingSet.add(s.publicUser.name);
+						pingSet.add(s.publicUser.name.toLowerCase());
 					});
 				} else {
 					pingSet.add(ping);
@@ -784,7 +785,9 @@ function handleUserInRoom(socket, completeUser){
 			let	pings = [];
 			for (let ping of pingSet) {
 				if (usernameRegex.test(ping)) continue; // self ping
-				if (shoe.userSocket(ping)) continue; // no need to ping
+				if (roomSockets(shoe.room.id).some(s => s.publicUser.name.toLowerCase()===ping)) {
+					continue; // no need to ping
+				}
 				if (await botMgr.onPing(ping, shoe, m)) continue; // it's a bot
 				if (shoe.room.private && !commandTask.alwaysPing) {
 					let auth = await con.getAuthLevelByUsername(shoe.room.id, ping);
@@ -801,7 +804,7 @@ function handleUserInRoom(socket, completeUser){
 				let emitted = false;
 				for (let clientId in io.sockets.connected) {
 					let socket = io.sockets.connected[clientId];
-					if (socket && socket.publicUser && socket.publicUser.name===username) {
+					if (socket && socket.publicUser && socket.publicUser.name.toLowerCase()===username) {
 						socket.emit('pings', [{
 							r: shoe.room.id,
 							rname: shoe.room.name,
