@@ -1286,6 +1286,9 @@ exports.init = async function(miaouConfig){
 	}
 	pg.defaults.parseInt8 = true;
 	pool = new pg.Pool(config.database);
+	pool.on('error', function(err){
+		console.log('Error on idle PostgreSQL connection:', err.message);
+	});
 	try {
 		let client = await pool.connect();
 		client.release();
