@@ -57,6 +57,13 @@ exports.checkAtLeast = function(auth, neededAuth){
 	return false;
 }
 
+// throws if the user can't give this level
+function checkGrantable(userAuth, auth){
+	if (!levels.includes(auth) || !exports.checkAtLeast(userAuth, auth)) {
+		throw new Error("You can't give this authorization level");
+	}
+}
+
 exports.isServerAdmin = function({id}){
 	return serverAdminIds.has(id);
 }
@@ -138,6 +145,7 @@ exports.appPostAuths = function(req, res){
 				if (req.body[key]!='none') {
 					modifiedUser = await con.getUserById(+m[1]);
 					let auth = req.body[key];
+					checkGrantable(room.auth, auth);
 					messageLines.push(`@${author} gave *${auth}* authorization to @${modifiedUser.name}.`);
 					actions.push({cmd:'insert_auth', auth, user:modifiedUser.id});
 				}
@@ -152,6 +160,7 @@ exports.appPostAuths = function(req, res){
 						ws.throwOut(modifiedUser.id, 'w'+room.id);
 					}
 				} else {
+					checkGrantable(room.auth, new_auth);
 					messageLines.push(`@${author} changed rights of @${modifiedUser.name} to *${new_auth}*.`);
 					actions.push({cmd:'update_auth', user:modifiedUser.id, auth:new_auth});
 				}
