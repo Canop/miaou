@@ -22,7 +22,6 @@ graphics/*.png
 # imported plugins
 plugins/fireworks
 plugins/local-dev
-plugins/localbot/ 
 plugins/mastodon/ 
 plugins/miaou.bot
 plugins/miaou.gpt

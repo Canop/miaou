@@ -919,7 +919,9 @@ function handleUserInRoom(socket, completeUser){
 		throttle();
 		if (!(shoe.room.auth==='admin'||shoe.room.auth==='owner')) return;
 		await db.do(async function(con){
-			let lm = clean(await con.unpin(shoe.room.id, shoe.publicUser.id, mid));
+			let m = await con.unpin(shoe.room.id, shoe.publicUser.id, mid);
+			if (!m) return;
+			let lm = clean(m);
 			socket.emit('message', lm);
 			socket.broadcast.to(shoe.room.id).emit('message', messageWithoutUserVote(lm));
 			await memroom.updateNotables(con);
@@ -954,6 +956,7 @@ function handleUserInRoom(socket, completeUser){
 			} else {
 				updatedMessage = await con.addVote(roomId, userId, vote.mid, vote.add);
 			}
+			if (!updatedMessage) return;
 			socket.broadcast.to(shoe.room.id).emit('vote', {
 				add: vote.add,
 				remove: vote.remove,

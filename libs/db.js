@@ -955,14 +955,15 @@ proto.storeMessage = function(m, dontCheckAge){
 	}
 }
 
-// expr must be made of literals only, its values being given in exprArgs ($2, $3, etc.)
-proto.updateGetMessage = async function(messageId, expr, userId, ...exprArgs){
-	await this.execute(
-		`update message set ${expr} where id=$1`,
-		[messageId, ...exprArgs],
+// expr must be made of literals only, its values being given in exprArgs ($3, $4, etc.)
+// Returns nothing if the message isn't in the room
+proto.updateGetMessage = async function(roomId, messageId, expr, userId, ...exprArgs){
+	let res = await this.execute(
+		`update message set ${expr} where id=$1 and room=$2`,
+		[messageId, roomId, ...exprArgs],
 		"update_message_expr"
 	);
-	return this.getMessage(messageId, userId);
+	if (res.rowCount) return this.getMessage(messageId, userId);
 }
 
 proto.getLastMessageId = function(roomId){
@@ -1094,18 +1095,19 @@ proto.addVote = async function(roomId, userId, messageId, level){
 		[messageId, userId, level, roomId],
 		"add_vote"
 	);
-	if (nb) return this.updateGetMessage(messageId, `${col}=${col}+$2`, userId, nb);
+	if (nb) return this.updateGetMessage(roomId, messageId, `${col}=${col}+$3`, userId, nb);
 }
 
 proto.removeVote = async function(roomId, userId, messageId, level){
 	let col = voteColumn(level);
 	let res = await this.execute(
-		"delete from message_vote where message=$1 and player=$2 and vote=$3",
-		[messageId, userId, level],
+		"delete from message_vote where message=$1 and player=$2 and vote=$3" +
+		" and exists(select * from message where id=$1 and room=$4)",
+		[messageId, userId, level, roomId],
 		"delete_vote"
 	);
 	if (res.rowCount) {
-		return this.updateGetMessage(messageId, `${col}=${col}-1`, userId);
+		return this.updateGetMessage(roomId, messageId, `${col}=${col}-1`, userId);
 	}
 }
 
@@ -1114,12 +1116,14 @@ proto.updateVote = async function(roomId, userId, messageId, removedVoteLevel, a
 	let	removedCol = voteColumn(removedVoteLevel),
 		addedCol = voteColumn(addedVoteLevel);
 	let res = await this.execute(
-		"update message_vote set vote=$3 where message=$1 and player=$2",
-		[messageId, userId, addedVoteLevel],
+		"update message_vote set vote=$3 where message=$1 and player=$2 and vote=$4" +
+		" and exists(select * from message where id=$1 and room=$5)",
+		[messageId, userId, addedVoteLevel, removedVoteLevel, roomId],
 		"update_vote"
 	);
 	if (res.rowCount) {
 		return this.updateGetMessage(
+			roomId,
 			messageId,
 			`${removedCol}=${removedCol}-1,${addedCol}=${addedCol}+1`,
 			userId
@@ -1136,11 +1140,12 @@ proto.unpin = async function(roomId, userId, messageId){
 		"unpin_message"
 	);
 	await this.execute(
-		"delete from message_vote where message=$1 and vote='pin'",
-		[messageId],
+		"delete from message_vote where message=$1 and vote='pin'" +
+		" and exists(select * from message where id=$1 and room=$2)",
+		[messageId, roomId],
 		"remove_pin_vote"
 	);
-	return this.updateGetMessage(messageId, "pin=0,star=star+$2", userId, res.rowCount);
+	return this.updateGetMessage(roomId, messageId, "pin=0,star=star+$3", userId, res.rowCount);
 }
 
 //////////////////////////////////////////////// #plugin
