@@ -120,7 +120,7 @@ exports.appGetPublicProfile = function(req, res){
 			});
 		}
 		res.render('publicProfile.pug', {
-			user,
+			user: {name: user.name},
 			userinfo,
 			avatar: avatarsrc(user.avatarsrc, user.avatarkey),
 			isServerAdmin: auths.isServerAdmin(user),
@@ -171,11 +171,11 @@ exports.appGetUser = function(req, res){
 			vars: {
 				me: req.user,
 				prefDefinitions: prefs.getDefinitions(),
-				user,
-				userinfo,
-				theme: prefs.defaultTheme(),
-				avatar: avatarsrc(user.avatarsrc, user.avatarkey)
+				theme: prefs.defaultTheme()
 			},
+			user: {id: user.id, name: user.name},
+			userinfo,
+			avatar: avatarsrc(user.avatarsrc, user.avatarkey),
 			pluginAdditions,
 			externalProfileInfos
 		});

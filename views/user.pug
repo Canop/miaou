@@ -1,11 +1,11 @@
 doctype html
 html
 	head
-		title=vars.user.name + ' @ Miaou'
+		title=user.name + ' @ Miaou'
 		meta(name="viewport", content="initial-scale=1, maximum-scale=1")
-		meta(property="og:title", content='@'+vars.user.name)
+		meta(property="og:title", content='@'+user.name)
 		meta(property="og:description", content="A Miaou user")
-		meta(property="og:image", content=vars.avatar)
+		meta(property="og:image", content=avatar)
 		link(rel="icon",type="image/png",href="static/M-32.png")
 		script(src="../static/jquery-3.3.1.min.js")
 		script#locals(type="Application/JSON") !{inlineJSON(vars)}
@@ -19,29 +19,29 @@ html
 				#user-fields
 					.user-field
 						.user-field-name id
-						.user-field-val= vars.user.id
+						.user-field-val= user.id
 					.user-field
 						.user-field-name name
-						.user-field-val= '@'+vars.user.name
-					if vars.userinfo.location
+						.user-field-val= '@'+user.name
+					if userinfo.location
 						.user-field
 							.user-field-name location
-							.user-field-val= vars.userinfo.location
-					if vars.userinfo.description
+							.user-field-val= userinfo.location
+					if userinfo.description
 						.user-field
 							.user-field-name about me
-							.user-field-val= vars.userinfo.description
-					if vars.userinfo.url
+							.user-field-val= userinfo.description
+					if userinfo.url
 						.user-field
 							.user-field-name website
 							.user-field-val
-								a(href=vars.userinfo.url)= vars.userinfo.url.replace(/https?:\/\//,'')
+								a(href=userinfo.url)= userinfo.url.replace(/https?:\/\//,'')
 					#user-buttons
-						// button#user-pm='Dialog with @'+vars.user.name							
+						// button#user-pm='Dialog with @'+user.name							
 						button#goto-home Go to Room List						
 				#user-avatar
-					if vars.avatar
-						img.avatar(src=vars.avatar)
+					if avatar
+						img.avatar(src=avatar)
 			section#user-external-identities
 				h2 Proven External Identities
 				each epi in externalProfileInfos
