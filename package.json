@@ -31,7 +31,6 @@
     "passport-oauth": ">=1.0.0",
     "passport-reddit": ">=0.2.4",
     "pg": "^8.13",
-    "phantom": "^4.0.12",
     "pug": "^3.0.0",
     "redis": ">=0.9.1",
     "request": ">=2.34.0",
