@@ -76,7 +76,7 @@ miaou(function(games, chat, ed, locals, md, ms, notif, plugins, ws){
 	function messageGame(m){
 		if (!m.content) return;
 		if (m.game) return m.game;
-		var match = m.content.match(/!!game @\S{3,} (.*)$/);
+		var match = m.content.match(/^ {0,3}(?:@\w[\w\-]{2,19}#?\d*\s+)?!!game @\S{3,} (.*)$/);
 		if (!match) return;
 		try {
 			return m.game = JSON.parse(match[1]);

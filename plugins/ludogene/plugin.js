@@ -51,7 +51,7 @@ async function getGame(con, mid){
 	let data = cache.get(mid);
 	if (!data) {
 		let	m = await con.getMessage(mid),
-			match = m && m.content.match(/!!game @\S{3,} (.*)$/);
+			match = m && m.content.match(/^ {0,3}(?:@\w[\w\-]{2,19}#?\d*\s+)?!!game @\S{3,} (.*)$/);
 		if (!match) return;
 		let g = JSON.parse(match[1]);
 		if (!gametypes[g.type]) return;
