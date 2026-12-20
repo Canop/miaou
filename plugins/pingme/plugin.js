@@ -375,6 +375,15 @@ exports.parse = function(str, tzoffset, now){
 async function doAlarm(alarm, shoe, silentRemoval){
 	console.log('doAlarm:', alarm);
 	await db.do(async function(con){
+		let message = await con.getMessage(alarm.message);
+		if (!message) {
+			console.log("no message found for alarm", alarm);
+			return;
+		}
+		if (message.author != shoe.publicUser.id) {
+			console.log("author mismatch message=", message, "alarm=", alarm);
+			return;
+		}
 		let existingDbAlarm = await con.queryOptionalRow(
 			"select ping_date, alarm_text from pingme_alarm where message=$1",
 			[alarm.message],
@@ -395,15 +404,6 @@ async function doAlarm(alarm, shoe, silentRemoval){
 		var formattedDate = fmt.date(alarm.date, "YYYY/MM/DD hh:mm");
 		let content = `@${shoe.publicUser.name}#${alarm.message} I'll ping you on ${formattedDate}`;
 		await ws.botMessage(bot, alarm.room, content);
-		let message = await con.getMessage(alarm.message);
-		if (!message) {
-			console.log("no message found for alarm", alarm);
-			return;
-		}
-		if (message.author != shoe.publicUser.id) {
-			console.log("author mismatch message=", message, "alarm=", alarm);
-			return;
-		}
 		alarm.room = message.room;
 		alarm.username = shoe.publicUser.name;
 		programPing(alarm);
@@ -419,7 +419,7 @@ async function doAlarm(alarm, shoe, silentRemoval){
 // handle a user request to repeat a pingme
 async function wsRepeat(shoe, arg){
 	console.log('arg:', arg);
-	if (!arg.pingme) {
+	if (!shoe.room || !arg.pingme) {
 		console.log("missing pingme in ws repeat command", arg);
 		return;
 	}
@@ -428,8 +428,13 @@ async function wsRepeat(shoe, arg){
 	alarm.text = arg.text;
 	await db.do(async function(con){
 		let pingMessage = await con.getMessage(arg.mid);
-		if (!pingMessage) {
-			console.error("pingme message not found");
+		let source = await con.getMessage(arg.pingme);
+		if (
+			!pingMessage || pingMessage.room != shoe.room.id || pingMessage.author != bot.id
+			|| !source || source.room != shoe.room.id || source.author != shoe.publicUser.id
+			|| !pingMessage.content.startsWith(`@${shoe.publicUser.name}#${source.id} `)
+		) {
+			console.error("invalid pingme repeat", arg);
 			return;
 		}
 		alarm.room = pingMessage.room;

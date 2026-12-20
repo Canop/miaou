@@ -8,11 +8,23 @@ function onCommand(ct){
 	if (!itemlines.length) throw 'Nothing asked';
 }
 
+// tells whether the message is a survey of the room of the shoe
+async function isRoomSurvey(con, shoe, mid){
+	if (!shoe.room) return false;
+	let row = await con.queryOptionalRow(
+		"select content from message where id=$1 and room=$2",
+		[mid, shoe.room.id],
+		"survey / check_message"
+	);
+	return !!row && /^\s*!!survey\b/.test(row.content);
+}
+
 // handles the message by which a user votes
 function wsvote(shoe, userdata){
 	let mid = userdata.mid;
-	// FIXME check in query the user has access to the room
+	if (!Number.isInteger(userdata.vote)) return;
 	db.do(async function(con){
+		if (!await isRoomSurvey(con, shoe, mid)) return;
 		await con.execute(
 			"delete from survey_vote where message=$1 and player=$2",
 			[mid, shoe.completeUser.id],
@@ -41,6 +53,7 @@ function wsvote(shoe, userdata){
 // handles messages querying votes
 function wsvotes(shoe, mid){
 	db.do(async function(con){
+		if (!await isRoomSurvey(con, shoe, mid)) return;
 		let data = {mid:mid};
 		let row = await con.queryOptionalRow(
 			"select item from survey_vote where message=$1 and player=$2",

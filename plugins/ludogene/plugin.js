@@ -45,12 +45,16 @@ exports.init = async function(miaou){
 	await badges.init(miaou);
 }
 
-// returns both the message and the game whose id is passed
+// returns both the message and the game whose id is passed,
+// or nothing if there's no such game
 async function getGame(con, mid){
 	let data = cache.get(mid);
 	if (!data) {
 		let	m = await con.getMessage(mid),
-			g = JSON.parse(m.content.match(/!!game @\S{3,} (.*)$/)[1]);
+			match = m && m.content.match(/!!game @\S{3,} (.*)$/);
+		if (!match) return;
+		let g = JSON.parse(match[1]);
+		if (!gametypes[g.type]) return;
 		gametypes[g.type].restore(g);
 		data = [m, g];
 		cache.set(mid, data);
@@ -158,9 +162,14 @@ async function onBotCommand(cmd, args, bot, m){
 	}
 }
 
+// room, when provided, must be the one of the game
 exports.accept = function(mid, accepter, room){
 	db.do(async function(con){
-		let [m, game] = await getGame(con, mid);
+		let data = await getGame(con, mid);
+		if (!data) return;
+		let [m, game] = data;
+		if (room && m.room !== room.id) return;
+		if (game.status !== 'ask' || game.players[0].name !== accepter.name) return;
 		game.players[0].id = accepter.id;
 		game.status = 'running';
 		m.changed = Date.now()/1000|0;
@@ -182,11 +191,18 @@ async function pingOpponents(con, move, game, message){
 	}
 }
 
-exports.move = function(mid, encodedMove, room){
+// room, when provided, must be the one of the game
+// player, when provided, must be the one making the move
+exports.move = function(mid, encodedMove, room, player){
 	db.do(async function(con){
-		let	[m, game] = await getGame(con, mid),
+		let data = await getGame(con, mid);
+		if (!data) return;
+		let	[m, game] = data,
 			gametype = gametypes[game.type],
 			move = gametype.decodeMove(encodedMove);
+		if (room && m.room !== room.id) return;
+		if (game.status !== 'running') return;
+		if (player && game.players[move.p].id !== player.id) return;
 		if (!gametype.isValid(game, move)) {
 			console.log('ludo : illegal move', move);
 			return;
@@ -205,10 +221,12 @@ exports.move = function(mid, encodedMove, room){
 exports.onNewShoe = function(shoe){
 	shoe.socket
 	.on('ludo.accept', function(arg){
+		if (!shoe.room) return;
 		exports.accept(arg.mid, shoe.publicUser, shoe.room)
 	})
 	.on('ludo.move', function(arg){
-		exports.move(arg.mid, arg.move, shoe.room)
+		if (!shoe.room) return;
+		exports.move(arg.mid, arg.move, shoe.room, shoe.publicUser)
 	});
 }
 
