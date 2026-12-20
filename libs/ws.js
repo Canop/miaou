@@ -581,7 +581,7 @@ function handleUserInRoom(socket, completeUser){
 
 	on('grant_access', async function(grant){ // grant: {user:{id,name}, pingId, pingContent}
 		throttle();
-		if (!(shoe.room.auth==='admin'||shoe.room.auth==='owner')) return;
+		if (shoe.room.dialog || !(shoe.room.auth==='admin'||shoe.room.auth==='owner')) return;
 		await db.do(async function(con){
 			let user = await con.getUserById(grant.user.id);
 			let authLevel = await con.getAuthLevel(shoe.room.id, user.id);
@@ -983,10 +983,9 @@ function handleUserInRoom(socket, completeUser){
 	on('wat', async function(roomId){
 		throttle();
 		await db.do(async function(con){
-			// we don't check the authorization because it's checked at selection
-			await con.insertWatch(roomId, shoe.publicUser.id);
 			let r = await con.fetchRoomAndUserAuth(roomId, shoe.publicUser.id);
 			if (r.private && !r.auth) throw new Error('Unauthorized user');
+			await con.insertWatch(roomId, shoe.publicUser.id);
 			if (roomId!==shoe.room.id) socket.join('w'+roomId);
 			watchset.add(roomId);
 			for (let s of shoe.allSocketsOfUser()) {

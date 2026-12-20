@@ -109,6 +109,12 @@ exports.doServerStats = async function(con, ct){
 }
 
 exports.doRoomsStats = async function(con, ct, roomIds){
+	let rooms = [];
+	for (let roomId of roomIds) {
+		let room = await con.fetchRoomAndUserAuth(roomId, ct.shoe.publicUser.id);
+		if (room.private && !room.auth) throw new Error(`You don't have access to room ${roomId}`);
+		rooms.push(room);
+	}
 	let months = await getMonths(con)
 	let rows = [];
 	let keepRow = false;
@@ -131,10 +137,6 @@ exports.doRoomsStats = async function(con, ct, roomIds){
 		if (!keepRow) continue;
 		rows.push([month.label(), ...stats.map(v=>fmt.int(v))]);
 
-	}
-	let rooms = new Array(roomIds.length);
-	for (var i=0; i<roomIds.length; i++) {
-		rooms[i] = await con.fetchRoom(roomIds[i]);
 	}
 	let c = "Rooms Statistics\n#graph(hideTable,compare,sum)\n";
 	c += fmt.tbl({
