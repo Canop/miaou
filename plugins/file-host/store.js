@@ -87,7 +87,7 @@ exports.saveFile = async function(ext, uploader, bytes){
 	}
 	if (!auths.isServerAdmin({id:uploader})) {
 		let ru = await recentUploads(uploader, rateLimitPeriod);
-		if (ru.number > rateLimitNumber) {
+		if (ru.nb > rateLimitNumber) {
 			throw new Error("Too many recent uploads");
 		}
 		if (ru.sumsize > rateLimitSumSize) {

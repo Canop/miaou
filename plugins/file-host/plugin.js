@@ -23,6 +23,7 @@ exports.saveFile = store.saveFile;
 exports.registerRoutes = map=>{
 	map("get", /^\/file-host\/([0-9a-f]{10,64})\.(\w+)$/, function(req, res, next){
 		res.setHeader("Cache-Control", "public, max-age=360000"); // in seconds
+		res.setHeader("Content-Security-Policy", "sandbox");
 		res.sendFile(store.pathPartsForHash(req.params[0], req.params[1]).file);
 	}, allowUnloggedReaders, allowUnloggedReaders);
 }

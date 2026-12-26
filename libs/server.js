@@ -187,7 +187,8 @@ async function startServer(){
 
 	app.use(function(req, res, next){
 		res.set("X-Frame-Options", "deny");
-		res.set("Content-Security-Policy", "script-src 'self'");
+		res.set("X-Content-Type-Options", "nosniff");
+		res.set("Content-Security-Policy", "script-src 'self'; object-src 'self'; base-uri 'self'; form-action 'self'");
 		res.set("Cache-Control", "no-transform");
 		next();
 	});

@@ -6,6 +6,8 @@ var	bench = require('./bench.js'),
 	miaou,
 	Busboy = require('busboy');
 
+const acceptedExts = new Set(["png", "jpg", "gif", "webp", "bmp"]);
+
 exports.configure = function(_miaou){
 	miaou = _miaou;
 	imgurClientID = miaou.conf("imgur", "clientID");
@@ -125,6 +127,9 @@ exports.appPostUpload = function(req, res){
 		// for now, we handle only the first file, we'll see later if we want to upload galleries
 		let file = files[0];
 		let type = detectType(file.bytes);
+		if (!type || !acceptedExts.has(type.ext)) {
+			return res.send({error: "This file type isn't accepted"});
+		}
 		let image = {
 			bytes: file.bytes,
 			ext: type.ext,
